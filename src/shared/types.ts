@@ -7,6 +7,7 @@ import type { AlbumListType, Playlist } from './subsonic/types'
 import { defaultAuroraOptions, type AuroraOptions, type BackgroundKind } from './aurora'
 
 export interface Track {
+  isExternal?: boolean
   id: string
   title: string
   artist: string

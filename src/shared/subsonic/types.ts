@@ -53,6 +53,7 @@ export interface ReplayGain {
 }
 
 export interface Child {
+  isExternal?: boolean
   id: string
   parent?: string
   isDir?: boolean

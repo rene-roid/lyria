@@ -1,3 +1,4 @@
+import type { Acquisition } from '../discovery'
 import { md5 } from 'js-md5'
 import type { Session, Track } from '../types'
 import type {
@@ -68,6 +69,7 @@ export function normalizeServerUrl(input: string): string {
 export function childToTrack(c: Child): Track {
   return {
     id: c.id,
+    isExternal: c.isExternal === true,
     title: c.title,
     artist: c.artist ?? 'Unknown artist',
     artistId: c.artistId,
@@ -190,6 +192,32 @@ export class SubsonicClient {
   /** Times out rather than hanging, so callers can treat a dead server as "down" promptly. */
   ping(timeoutMs = 8000): Promise<PingResponse> {
     return this.call<PingResponse>('ping', {}, { signal: AbortSignal.timeout(timeoutMs) })
+  }
+
+  async supportsDiscovery(): Promise<boolean> {
+    const r = await this.call<{ openSubsonicExtensions?: { name: string }[] }>(
+      'getOpenSubsonicExtensions', {}, { signal: AbortSignal.timeout(8000) }
+    )
+    return r.openSubsonicExtensions?.some((e) => e.name === 'octoAcquisitions') ?? false
+  }
+
+  async getAcquisitions(): Promise<Acquisition[]> {
+    const r = await this.call<{ acquisitions: { acquisition?: Acquisition[] } }>(
+      'getAcquisitions', {}, { signal: AbortSignal.timeout(10000) }
+    )
+    return r.acquisitions.acquisition ?? []
+  }
+
+  async getSong(id: string): Promise<Track> {
+    const r = await this.call<{ song: Child }>('getSong', { id })
+    return childToTrack(r.song)
+  }
+
+  async outsideRadio(id: string): Promise<Track[]> {
+    const r = await this.call<SimilarSongs2Response>(
+      'getSimilarSongs2', { id, count: 25, octoOutsideOnly: true }, { signal: AbortSignal.timeout(30000) }
+    )
+    return (r.similarSongs2.song ?? []).filter((t) => t.isExternal === true).map(childToTrack)
   }
 
   // ---- browsing ------------------------------------------------------------
