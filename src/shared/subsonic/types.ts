@@ -63,6 +63,7 @@ export interface Child {
   track?: number
   year?: number
   genre?: string
+  genres?: (string | { name: string })[]
   coverArt?: string
   size?: number
   contentType?: string

@@ -22,6 +22,7 @@ export interface Track {
   disc?: number
   year?: number
   genre?: string
+  genres?: string[]
   coverArt?: string
   starred?: boolean
   bitRate?: number

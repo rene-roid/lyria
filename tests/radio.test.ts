@@ -195,3 +195,25 @@ describe('artist radio', () => {
     expect(ids(await artistRadio(s, artist(own), NO_BLOCKS, 'Tue Nov 24 2026'))).not.toEqual(ids(today))
   })
 })
+
+describe('Nightcore song recommendations', () => {
+  const tagged = { ...seed, genres: ['Indie', 'Nightcore'] }
+
+  test('filters similar, genre and top songs before dealing without filling from random songs', async () => {
+    const original = song('plain', 'Nova')
+    const s = server({
+      similar: { seed: [original, song('one', 'A', 'Nightcore')] },
+      genre: { Nightcore: [original, song('two', 'B', 'Nightcore')] },
+      top: { Nova: [original, song('three', 'Nova', 'Nightcore')] },
+      random: [original]
+    })
+    expect(sorted(await radio(s, ask({ seeds: [tagged, song('older', 'Other')] })))).toEqual(['one', 'three', 'two'])
+    expect(s.calls).toEqual(['similar seed 20', 'genre Nightcore 300', 'top Nova 10'])
+  })
+
+  test('the newest song governs mixed autoplay and untagged songs keep normal fallbacks', async () => {
+    const s = server({ random: [song('plain', 'Nova')] })
+    expect(await radio(s, ask({ seeds: [tagged] }))).toEqual([])
+    expect(ids(await radio(s, ask({ seeds: [song('ordinary', 'Other'), tagged] })))).toEqual(['plain'])
+  })
+})

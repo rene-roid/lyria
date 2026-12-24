@@ -81,6 +81,7 @@ export function childToTrack(c: Child): Track {
     disc: c.discNumber,
     year: c.year,
     genre: c.genre,
+    genres: c.genres?.map((g) => typeof g === 'string' ? g : g.name),
     coverArt: c.coverArt ?? c.albumId,
     starred: c.isExternal && !c.starred ? undefined : Boolean(c.starred),
     bitRate: c.bitRate,

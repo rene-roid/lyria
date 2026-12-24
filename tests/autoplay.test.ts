@@ -94,6 +94,7 @@ function start(similar: (id: string) => Promise<Track[]> = async () => []) {
   const client = {
     streamUrl: (id: string) => `stream:${id}`,
     scrobble: async () => ({}),
+    search3: async () => ({ songs: [] }),
     outsideRadio: (id: string) => {
       asked.push('outside:' + id)
       return similar(id)
@@ -274,6 +275,21 @@ describe('autoplay', () => {
 })
 
 describe('song radio', () => {
+  test('library radio keeps the rule when autoplay continues from a version without a genre', async () => {
+    const { send, queue } = start(async (id) => [
+      song('original'), { ...song(id + '-mix'), title: 'Nightcore - Edit', isExternal: true }
+    ])
+    send('playRadio', { track: { ...song('song'), genre: 'Nightcore' } })
+    await settle()
+    expect(queue()).toBe('song song-mix')
+    audio.finish()
+    await settle()
+    expect(queue()).toBe('song song-mix | song-mix-mix')
+    send('setQueue', { tracks: [song('other')] })
+    await settle()
+    expect(queue()).toBe('other | original other-mix')
+  })
+
   test('plays the song, then songs like it as part of the queue rather than autoplay', async () => {
     const { asked, send, queue } = start(async () => [song('a'), song('b')])
     send('playRadio', { track: song('s1') })
@@ -335,6 +351,30 @@ describe("the don't-play list", () => {
 const outside = (id: string): Track => ({ ...song(id), isExternal: true })
 
 describe('outside radio', () => {
+  test('Nightcore stays on through a title-only seed and resets on the next station', async () => {
+    const edit = (id: string) => ({ ...outside(id), title: id + ' (Nightcore)' })
+    const { send, asked, queue } = start(async (id) => [outside('original'), edit(id + '-mix')])
+    send('setQueue', { tracks: [outside('plain'), edit('one')], index: 1, radioSeed: { ...song('seed'), genre: 'Nightcore' } })
+    await settle()
+    expect(queue()).toBe('one | seed-mix')
+    audio.finish()
+    await settle()
+    expect(asked).toEqual(['outside:seed', 'outside:one'])
+    expect(queue()).toBe('one | one-mix seed-mix')
+    send('setQueue', { tracks: [outside('next')], radioSeed: song('normal') })
+    await settle()
+    expect(queue()).toBe('next | normal-mix original')
+  })
+
+  test('a tagged follow-up never turns an ordinary station into a Nightcore station', async () => {
+    const { send, queue } = start(async (id) => [outside(id + '-plain')])
+    send('setQueue', { tracks: [{ ...outside('one'), genre: 'Nightcore' }], radioSeed: song('normal') })
+    await settle()
+    audio.finish()
+    await settle()
+    expect(queue()).toBe('one | normal-plain one-plain')
+  })
+
   test('refills at five with the last completed song, ignoring skips, duplicates, blocks and imports', async () => {
     const { asked, send, queue } = start(async () => [
       song('own'), ...['a', 'x', 'x', 'blocked', 'saved'].map(outside)

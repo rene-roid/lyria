@@ -1,5 +1,6 @@
 import { ArrowUpRight, LoaderCircle, Play, Radio } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { hasNightcoreTag, outsideRecommendations } from '@shared/nightcore'
 import { isWeekly, songStatus } from '@shared/discovery'
 import { isBlocked, type Track } from '@shared/types'
 import type { SubsonicClient } from '@shared/subsonic/client'
@@ -100,12 +101,14 @@ function Stations({ client, seeds, initial, heard }: {
   const seed = seeds.find((s) => s.id === selected) ?? seeds[suggestion] ?? seeds[0]
   const { blocked } = useSettings()
   const saves = usePlayerState((s) => s.saves)
-  const radio = useAsync(`outside:${seed.id}`, () => client.outsideRadio(seed.id), [client, seed.id])
+  const nightcore = hasNightcoreTag(seed)
+  const key = nightcore ? `outside-nightcore:${seed.id}` : `outside:${seed.id}`
+  const radio = useAsync(key, () => outsideRecommendations(client, seed), [client, seed.id, seed.artist])
   const songs = radio.data?.filter((t) => songStatus(t, saves) && !isBlocked(blocked, t))
   // Try the next suggestion when Octo has no matches. Keep an explicit choice in place.
   useEffect(() => {
-    if (!selected && radio.data?.length === 0 && suggestion + 1 < seeds.length) setSuggestion(suggestion + 1)
-  }, [selected, radio.data, suggestion, seeds.length])
+    if (!nightcore && !selected && radio.data?.length === 0 && suggestion + 1 < seeds.length) setSuggestion(suggestion + 1)
+  }, [nightcore, selected, radio.data, suggestion, seeds.length])
   const play = (index = 0): void => {
     if (!songs?.length) return
     usePlayingFrom.setState({ key: null })
@@ -131,7 +134,7 @@ function Stations({ client, seeds, initial, heard }: {
         action={songs?.length ? <div className="shrink-0"><PrimaryButton onClick={() => play()}><Play size={15} fill="currentColor" /> Start radio</PrimaryButton></div> : null} />
       {radio.loading && <div role="status" className="flex items-center gap-2 py-4 text-sm text-ink-2"><LoaderCircle className="animate-spin" size={18} /> Finding songs outside your library…</div>}
       {radio.error && <ErrorBox message={radio.error} onRetry={radio.reload} />}
-      {songs && (songs.length ? <TrackList key={seed.id} tracks={songs} onPlayTrack={play} /> : <Empty>No new songs for this radio. Try another song.</Empty>)}
+      {songs && (songs.length ? <TrackList key={seed.id} tracks={songs} onPlayTrack={play} /> : <Empty>{nightcore ? 'No new Nightcore versions found.' : 'No new songs for this radio. Try another song.'}</Empty>)}
     </>
   )
 }
