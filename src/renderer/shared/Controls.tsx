@@ -25,7 +25,7 @@ export function useStar(track: Track | null): Star {
     disabled: !track || !client || status === 'saving',
     toggle: async () => {
       if (!track || !client) return
-      if (status) return player.saveExternal(track.id)
+      if (status) return player.saveExternal(track.id, acquisition?.keepKey)
       const id = acquisition?.libraryId ?? track.id
       const next = !starred
       setStarred(next)

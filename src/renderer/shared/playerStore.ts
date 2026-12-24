@@ -63,7 +63,7 @@ export const player = {
   setVolume: (volume: number) => send('setVolume', { volume }),
   setMuted: (muted: boolean) => send('setMuted', { muted }),
   setQueue: (tracks: Track[], index = 0, autoplay = true) => send('setQueue', { tracks, index, autoplay }),
-  saveExternal: (id: string) => send('saveExternal', { id }),
+  saveExternal: (id: string, keepKey?: string) => send('saveExternal', { id, keepKey }),
   outsideRadio: (tracks: Track[], radioSeed: Track, index: number) => send('setQueue', { tracks, radioSeed, index }),
   playRadio: (track: Track) => send('playRadio', { track }),
   addToQueue: (tracks: Track[], next = false) => send('addToQueue', { tracks, next }),

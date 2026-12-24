@@ -29,6 +29,7 @@ function MiniPlayer() {
   const { card, style } = useOverlayChrome(o)
   const track = usePlayerState((s) => s.track)
   const star = useStar(track)
+  const held = star.status === 'held'
   const l = MINI_LAYOUTS[o.size]
   const t = TEXT[o.size]
 
@@ -46,9 +47,13 @@ function MiniPlayer() {
           <div className="text-shadow min-w-0 pr-12">
             <div className="flex items-center gap-1.5">
               <div className={`truncate font-semibold leading-tight ${t.title}`}>{track?.title ?? 'Nothing playing'}</div>
-              {track?.isExternal && <SongStatus track={track} compact />}
+              {track?.isExternal && !held && <SongStatus track={track} compact />}
             </div>
-            <div className={`truncate text-ink-2 ${t.artist}`}>{track?.artist ?? 'Pick something in Lyria'}</div>
+            {held && track ? (
+              <div className="flex"><SongStatus track={track} /></div>
+            ) : (
+              <div className={`truncate text-ink-2 ${t.artist}`}>{track?.artist ?? 'Pick something in Lyria'}</div>
+            )}
             {t.album && track?.album && <div className="truncate text-[12px] text-ink-3">{track.album}</div>}
           </div>
           <div className="flex items-center justify-between gap-2">

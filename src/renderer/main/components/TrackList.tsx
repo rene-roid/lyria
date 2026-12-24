@@ -127,7 +127,7 @@ export function TrackList({
     async (t: Track): Promise<void> => {
       if (!client) return
       const saves = usePlayerStore.getState().saves
-      if (songStatus(t, saves)) return player.saveExternal(t.id)
+      if (songStatus(t, saves)) return player.saveExternal(t.id, saves[t.id]?.keepKey)
       const id = (t.isExternal && saves[t.id]?.libraryId) || t.id
       const next = !(starredRef.current[t.id] ?? (t.starred ?? !!t.isExternal))
       setStarred((s) => ({ ...s, [t.id]: next }))

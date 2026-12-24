@@ -1,5 +1,5 @@
 import { SubsonicClient } from '@shared/subsonic/client'
-import type { Session } from '@shared/types'
+import type { PlayerCommands, Session } from '@shared/types'
 import { toOpus, toWebp } from './compress'
 import { Acquisitions } from './acquisitions'
 import { AudioEngine } from './engine'
@@ -47,7 +47,8 @@ let acquisitions: Acquisitions | undefined
 
 host.onCommand((cmd, payload) => {
   if (cmd === 'saveExternal') {
-    void acquisitions?.save((payload as { id: string }).id)
+    const { id, keepKey } = payload as PlayerCommands['saveExternal']
+    void acquisitions?.save(id, keepKey)
     return
   }
   log(`cmd ${cmd}${describe(payload)}`)

@@ -178,7 +178,7 @@ export interface PlayerCommands {
   seek: { position: number }
   setVolume: { volume: number }
   setMuted: { muted: boolean }
-  saveExternal: { id: string }
+  saveExternal: { id: string; keepKey?: string }
   setQueue: { tracks: Track[]; index?: number; autoplay?: boolean; radioSeed?: Track }
   /** Play the song on its own, then songs like it once the host has found them. */
   playRadio: { track: Track }

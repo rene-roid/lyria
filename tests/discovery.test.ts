@@ -1,6 +1,6 @@
 import { Acquisitions } from '../src/renderer/host/acquisitions'
-import { expect, setSystemTime, test } from 'bun:test'
-import { acquisitionStatus, countsAsPlay, isWeekly, songStatus, splitSongs } from '../src/shared/discovery'
+import { expect, setSystemTime, spyOn, test } from 'bun:test'
+import { type Acquisition, type Saves, acquisitionStatus, countsAsPlay, isWeekly, songStatus, splitSongs } from '../src/shared/discovery'
 import { childToTrack, SubsonicClient } from '../src/shared/subsonic/client'
 
 const song = { id: 'song', title: 'Song' }
@@ -134,5 +134,112 @@ test('an active acquisition stays saving past one minute and then resolves', asy
   } finally {
     monitor.stop()
     setSystemTime()
+  }
+})
+
+test('a held version waits for explicit approval and uses its key instead of starring the song', async () => {
+  const { client, calls } = server(true)
+  const key = 'mix +/take & 2'
+  let row: Acquisition = { id: 'song', state: 'verifying', keepAnyway: true, key, note: 'Uncertain match' }
+  client.getAcquisitions = async () => [row]
+  const events: string[] = []
+  const monitor = new Acquisitions(client, ({ saves }) => {
+    if (saves.song) events.push(songStatus(childToTrack(outside), saves) ?? 'library')
+  })
+  const timer = spyOn(globalThis, 'setTimeout')
+  try {
+    await monitor.start()
+    await monitor.refresh()
+    expect(events).toEqual(['held'])
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(30_000)
+    await monitor.save('song')
+    await monitor.save('song', 'old key')
+    expect(calls).toHaveLength(1)
+
+    await Promise.all([monitor.save('song', key), monitor.save('song', key)])
+    await monitor.refresh()
+    expect(calls).toHaveLength(2)
+    expect(calls[1].pathname).toBe('/rest/keepAcquisitionAnyway')
+    expect(calls[1].searchParams.get('key')).toBe(key)
+    expect(calls[1].searchParams.has('id')).toBe(false)
+    expect(events).toEqual(['held', 'saving'])
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(2500)
+
+    setSystemTime(new Date(Date.now() + 65_000))
+    await monitor.refresh()
+    expect(events).toEqual(['held', 'saving'])
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(30_000)
+    row = { id: 'song', state: 'downloading' }
+    await monitor.refresh()
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(2500)
+    row = { id: 'song', state: 'done', libraryId: 'new' }
+    await monitor.refresh()
+    expect(events.at(-1)).toBe('library')
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(60_000)
+  } finally {
+    monitor.stop()
+    timer.mockRestore()
+    setSystemTime()
+  }
+})
+
+test('a replacement hold requires new approval and a failed confirmation remains retryable', async () => {
+  const { client, calls } = server(true)
+  let key = 'first'
+  client.getAcquisitions = async () => [{ id: 'song', state: 'queued', error: 'uncertain', keepAnyway: true, key }]
+  const attempts: string[] = []
+  client.keepAcquisitionAnyway = async (key) => {
+    attempts.push(key)
+    if (attempts.length === 1) throw new Error('offline')
+  }
+  let save: Saves[string] | undefined
+  const monitor = new Acquisitions(client, ({ saves }) => { save = saves.song })
+  try {
+    await monitor.start()
+    await monitor.refresh()
+    expect(save?.status).toBe('held')
+    key = 'second'
+    await monitor.refresh()
+    expect(save?.keepKey).toBe('second')
+    await monitor.save('song', 'first')
+    await monitor.save('song', 'second')
+    expect(save?.status).toBe('held')
+    await monitor.save('song', 'second')
+    expect(save?.status).toBe('saving')
+    key = 'third'
+    await monitor.refresh()
+    expect(save?.status).toBe('held')
+    expect(save?.keepKey).toBe('third')
+    expect(attempts).toEqual(['second', 'second'])
+    expect(calls).toHaveLength(1)
+  } finally {
+    monitor.stop()
+  }
+})
+
+test('Octo can release a held version without a click and normal polling resumes after import', async () => {
+  const { client, calls } = server(true)
+  let row: Acquisition = { id: 'song', state: 'queued', keepAnyway: true, key: 'take' }
+  client.getAcquisitions = async () => [row]
+  const events: string[] = []
+  const monitor = new Acquisitions(client, ({ saves }) => {
+    if (saves.song) events.push(saves.song.status)
+  })
+  const timer = spyOn(globalThis, 'setTimeout')
+  try {
+    await monitor.start()
+    await monitor.refresh()
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(30_000)
+    row = { id: 'song', state: 'downloading' }
+    await monitor.refresh()
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(2500)
+    row = { id: 'song', state: 'done', libraryId: 'local' }
+    await monitor.refresh()
+    expect(timer.mock.calls.at(-1)?.[1]).toBe(60_000)
+    expect(events).toEqual(['held', 'saving', 'done'])
+    expect(calls.map((url) => url.pathname)).toEqual(['/rest/getOpenSubsonicExtensions'])
+  } finally {
+    monitor.stop()
+    timer.mockRestore()
   }
 })

@@ -208,6 +208,10 @@ export class SubsonicClient {
     return r.acquisitions?.acquisition ?? []
   }
 
+  keepAcquisitionAnyway(key: string): Promise<unknown> {
+    return this.call('keepAcquisitionAnyway', { key }, { signal: AbortSignal.timeout(30_000) })
+  }
+
   async getSong(id: string): Promise<Track> {
     const r = await this.call<{ song: Child }>('getSong', { id })
     return childToTrack(r.song)

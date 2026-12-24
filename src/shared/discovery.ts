@@ -4,20 +4,24 @@ import type { Track } from './types'
 export interface Acquisition {
   id: string
   state: string
+  keepAnyway?: boolean
+  key?: string
+  note?: string | null
   libraryId?: string | null
   error?: string | null
 }
 
-export type SaveStatus = 'saving' | 'failed' | 'done'
-export type Saves = Record<string, { status: SaveStatus; libraryId?: string }>
+export type SaveStatus = 'saving' | 'held' | 'failed' | 'done'
+export type Saves = Record<string, { status: SaveStatus; libraryId?: string; keepKey?: string }>
 
 export function acquisitionStatus(row: Acquisition): SaveStatus {
+  if (row.keepAnyway) return 'held'
   if (row.state === 'done') return 'done'
   if (row.error || ['failed', 'error', 'cancelled', 'canceled'].includes(row.state)) return 'failed'
   return 'saving'
 }
 
-export function songStatus(track: Track, saves: Saves): 'external' | 'saving' | 'failed' | undefined {
+export function songStatus(track: Track, saves: Saves): 'external' | Exclude<SaveStatus, 'done'> | undefined {
   if (!track.isExternal) return
   const status = saves[track.id]?.status
   return status === 'done' ? undefined : status ?? 'external'

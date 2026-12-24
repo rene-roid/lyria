@@ -36,16 +36,20 @@ export class Acquisitions {
     this.publish({ discovery: false, saves: {} })
   }
 
-  async save(id: string): Promise<void> {
-    if (!this.enabled || (this.saves[id] && this.saves[id].status !== 'failed')) return
+  async save(id: string, keepKey?: string): Promise<void> {
+    const previous = this.saves[id]
+    if (!this.enabled || previous?.status === 'saving' || previous?.status === 'done') return
+    // A delayed heart click must never approve a different version or turn a normal save into approval.
+    if (previous?.keepKey !== keepKey || (previous?.status === 'held' && !keepKey)) return
     this.requests.add(id)
-    this.saves[id] = { status: 'saving' }
+    this.saves[id] = { status: 'saving', keepKey }
     this.notify()
     try {
-      await this.client.star(id)
+      if (keepKey) await this.client.keepAcquisitionAnyway(keepKey)
+      else await this.client.star(id)
       this.waiting.set(id, Date.now())
     } catch {
-      this.saves[id] = { status: 'failed' }
+      this.saves[id] = keepKey ? previous : { status: 'failed' }
       this.notify()
     } finally {
       this.requests.delete(id)
@@ -69,12 +73,15 @@ export class Acquisitions {
       for (const row of rows) {
         seen.add(row.id)
         if (this.requests.has(row.id)) continue
-        this.waiting.delete(row.id)
         const status = acquisitionStatus(row)
+        const keepKey = status === 'held' ? row.key : undefined
         const libraryId = row.libraryId ?? undefined
         const previous = this.saves[row.id]
-        if (previous?.status === status && previous.libraryId === libraryId) continue
-        this.saves[row.id] = { status, libraryId }
+        // A stale hold can outlive a successful confirmation. Don't ask twice for the same key.
+        if (keepKey && previous?.status === 'saving' && previous.keepKey === keepKey) continue
+        this.waiting.delete(row.id)
+        if (previous?.status === status && previous.libraryId === libraryId && previous.keepKey === keepKey) continue
+        this.saves[row.id] = { status, libraryId, keepKey }
         changed = true
       }
       // A successful star can precede its row. A row can also disappear after a server restart.
@@ -84,14 +91,25 @@ export class Acquisitions {
         }
       }
       for (const [id, since] of this.waiting) {
-        if (Date.now() - since < 60_000) continue
+        if (seen.has(id) || Date.now() - since < 60_000) continue
         this.waiting.delete(id)
         this.saves[id] = { status: 'failed' }
         changed = true
       }
       if (changed) this.notify()
     }
-    const busy = Object.values(this.saves).some((s) => s.status === 'saving')
-    this.timer = setTimeout(() => void this.refresh(), busy ? 2500 : 60_000)
+    this.timer = setTimeout(() => void this.refresh(), this.pollDelay())
+  }
+
+  private pollDelay(): number {
+    let delay = 60_000
+    for (const [id, save] of Object.entries(this.saves)) {
+      if (save.status === 'held') delay = 30_000
+      if (save.status !== 'saving') continue
+      const since = this.waiting.get(id)
+      if (!save.keepKey || since === undefined || Date.now() - since < 60_000) return 2500
+      delay = 30_000
+    }
+    return delay
   }
 }
