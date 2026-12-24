@@ -13,6 +13,7 @@ import type { SubsonicClient } from '@shared/subsonic/client'
 import { clamp } from '@shared/format'
 import { countsAsPlay, songStatus, type Saves } from '@shared/discovery'
 import { radio } from '@shared/radio'
+import { hasNightcoreTag, isNightcoreVersion, outsideRecommendations } from '@shared/nightcore'
 
 type Emit = <K extends keyof PlayerEvents>(event: K, payload: PlayerEvents[K]) => void
 
@@ -55,6 +56,8 @@ export class AudioEngine {
   private consecutiveErrors = 0
   private scrobbleSubmitted = false
   private radioSeed?: Track
+  // Refills follow the starting song's genre even when the last completed song has different tags.
+  private nightcoreRadio?: boolean
   private saves: Saves = {}
   private buffering = false
   private prepared?: { id: string; stream?: HTMLAudioElement; bytes: Promise<Uint8Array | null> }
@@ -326,8 +329,11 @@ export class AudioEngine {
       }
       case 'setQueue': {
         const { tracks, index = 0, autoplay = true, radioSeed } = payload as PlayerCommands['setQueue']
-        this.replaceQueue(tracks, index)
+        const nightcore = radioSeed && hasNightcoreTag(radioSeed)
+        const picks = nightcore ? tracks.filter(isNightcoreVersion) : tracks
+        this.replaceQueue(picks, nightcore ? Math.max(0, picks.indexOf(tracks[index])) : index)
         this.radioSeed = radioSeed
+        this.nightcoreRadio = nightcore
         this.emitQueue()
         if (this.queue.length) this.load(this.index, autoplay)
         else this.stop()
@@ -678,6 +684,7 @@ export class AudioEngine {
     this.setBuffering(false)
     this.cancelPrepared()
     this.radioSeed = undefined
+    this.nightcoreRadio = undefined
     this.audio.pause()
     this.localToken += 1
     this.releaseLocal()
@@ -765,6 +772,7 @@ export class AudioEngine {
   private replaceQueue(tracks: Track[], index: number): void {
     this.ask = null
     this.radioSeed = undefined
+    this.nightcoreRadio = undefined
     this.started = false
     this.cancelPrepared()
     this.unshuffled = null
@@ -811,7 +819,7 @@ export class AudioEngine {
     }
     const ask = { after: seed, answered: false }
     this.ask = ask
-    void this.client.outsideRadio(seed.id).catch(() => []).then((tracks) => {
+    void outsideRecommendations(this.client, seed, this.nightcoreRadio).catch(() => []).then((tracks) => {
       if (this.ask !== ask) return
       ask.answered = true
       this.land(tracks.filter((t) => songStatus(t, this.saves) && !isBlocked(this.blocked, t)), true)
@@ -828,8 +836,10 @@ export class AudioEngine {
     if (!client || !seeds.length) return
     const ask = { after: seeds[0], answered: false }
     this.ask = ask
+    this.nightcoreRadio ??= hasNightcoreTag(seeds[0])
     void radio(client, {
       seeds,
+      nightcoreOnly: this.nightcoreRadio,
       count,
       exclude: new Set(this.queue.map((t) => t.id)),
       blocked: this.blocked,

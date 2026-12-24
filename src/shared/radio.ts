@@ -6,6 +6,7 @@
  */
 import type { SubsonicClient } from './subsonic/client'
 import { isBlocked, unblocked, type Blocked, type Track } from './types'
+import { hasNightcoreTag, isNightcoreVersion } from './nightcore'
 import { interleave, sameArtist, shuffle, spread, tally } from './shuffle'
 
 /** The calls a radio makes; the Subsonic client, or a stand-in for one. */
@@ -14,6 +15,7 @@ export type RadioSource = Pick<SubsonicClient, 'getSimilarSongs2' | 'getTopSongs
 export interface RadioRequest {
   /** Songs to find more like, most recent first. */
   seeds: Track[]
+  nightcoreOnly?: boolean
   count: number
   /** Ids never to hand back: everything already in the queue. */
   exclude: ReadonlySet<string>
@@ -50,18 +52,21 @@ const none = (): Track[] => []
  * Each rung only runs while the ones before it left the list short.
  */
 export async function radio(source: RadioSource, req: RadioRequest): Promise<Track[]> {
-  const { seeds, count, exclude, blocked, shuffleSeed } = req
-  if (!seeds.length) return []
+  const { count, exclude, blocked, shuffleSeed } = req
+  if (!req.seeds.length) return []
+  const nightcore = req.nightcoreOnly ?? hasNightcoreTag(req.seeds[0])
+  const seeds = req.seeds.filter((t, i) => i === 0 || (nightcore ? isNightcoreVersion(t) : !hasNightcoreTag(t)))
   const rungs = [
     () => similar(source, seeds, count, shuffleSeed),
-    () => sameGenre(source, seeds, shuffleSeed),
-    () => source.getRandomSongs(Math.max(50, 2 * count))
+    () => sameGenre(source, seeds, shuffleSeed, nightcore)
   ]
+  if (!nightcore) rungs.push(() => source.getRandomSongs(Math.max(50, 2 * count)))
   const pool: Track[] = []
   let out: Track[] = []
   for (const rung of rungs) {
     // An endpoint the server lacks, or a server out of reach, just means the next rung.
-    const fresh = (await rung().catch(none)).filter((t) => !exclude.has(t.id) && !isBlocked(blocked, t))
+    const fresh = (await rung().catch(none)).filter((t) =>
+      (!nightcore || isNightcoreVersion(t)) && !exclude.has(t.id) && !isBlocked(blocked, t))
     const here = req.playable && new Set(await req.playable(fresh.map((t) => t.id)))
     pool.push(...(here ? fresh.filter((t) => here.has(t.id)) : fresh))
     out = spread(pool, count, PER_ARTIST)
@@ -111,8 +116,8 @@ async function similar(source: RadioSource, seeds: Track[], count: number, seed:
  * Songs in the seeds' genres by other artists, with the seeds' own artists dealt through them:
  * their top songs where the server knows them, else their songs in the genre.
  */
-async function sameGenre(source: RadioSource, seeds: Track[], seed: string): Promise<Track[]> {
-  const genres = tally(seeds.map((t) => t.genre)).slice(0, 2)
+async function sameGenre(source: RadioSource, seeds: Track[], seed: string, nightcore: boolean): Promise<Track[]> {
+  const genres = nightcore ? ['Nightcore'] : tally(seeds.map((t) => t.genre)).slice(0, 2)
   const artists = tally(seeds.map((t) => t.artist)).slice(0, 2)
   const [pulls, tops] = await Promise.all([
     Promise.all(genres.map((g) => source.getSongsByGenre(g, GENRE_POOL).catch(none))),

@@ -6,6 +6,10 @@ on:
       version:
         description: 'Version to release, without the leading v (e.g. 0.2.0)'
         required: true
+      notes:
+        description: 'Optional release notes in Markdown. Leave empty to generate them from merged changes.'
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -66,5 +70,6 @@ jobs:
         with:
           tag_name: v${{ inputs.version }}
           name: v${{ inputs.version }}
-          generate_release_notes: true
+          body: ${{ inputs.notes }}
+          generate_release_notes: ${{ inputs.notes == '' }}
           files: dist/*
