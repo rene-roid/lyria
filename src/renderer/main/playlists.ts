@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { RecentItem, Track } from '@shared/types'
 import type { Playlist } from '@shared/subsonic/types'
 import type { SubsonicClient } from '@shared/subsonic/client'
+import { isWeekly } from '@shared/discovery'
 import { parseMix, shelfMixes, splitPlaylists, type MixPlaylist } from '@shared/navimix'
 import { useClient, useSessionStore } from '@renderer/shared/sessionStore'
 import { recentOf } from './recents'
@@ -44,7 +45,7 @@ export function useServerPlaylists(): AsyncState<Playlist[]> &
   const client = useClient()
   const revision = usePlaylistsRevision()
   const state = useAsync('playlists', () => client?.getPlaylists(), [client, revision])
-  const split = useMemo(() => splitPlaylists(state.data), [state.data])
+  const split = useMemo(() => splitPlaylists(state.data?.filter((p) => !isWeekly(p) || p.songCount !== 0)), [state.data])
   const shelves = useMemo(() => shelfMixes(split.radios, split.mixes), [split])
   return { ...state, ...split, shelves }
 }

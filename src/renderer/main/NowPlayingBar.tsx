@@ -2,6 +2,7 @@ import { ListMusic, MicVocal, PictureInPicture2, Repeat, Repeat1, Shuffle, Volum
 import { useEffect, useState } from 'react'
 import { formatTime, wheelVolumeStep } from '@shared/format'
 import { Cover } from '@renderer/shared/Cover'
+import { SongStatus } from '@renderer/shared/SongStatus'
 import { LikeButton, TransportControls, useStar } from '@renderer/shared/Controls'
 import { player, usePlayerState } from '@renderer/shared/playerStore'
 import { useSettings } from '@renderer/shared/sessionStore'
@@ -59,13 +60,14 @@ export function NowPlayingBar() {
               <button
                 className="block max-w-full truncate text-sm font-semibold hover:underline"
                 title={track.title}
-                onClick={() => track.albumId && nav.go({ name: 'album', id: track.albumId })}
+                onClick={() => !track.isExternal && track.albumId && nav.go({ name: 'album', id: track.albumId })}
               >
                 {track.title}
               </button>
               <div className="truncate text-xs text-ink-2" title={track.artist}>
                 <ArtistLinks track={track} className="hover:text-ink" />
               </div>
+              <SongStatus track={track} />
             </div>
             <LikeButton star={star} />
           </>

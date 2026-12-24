@@ -1,5 +1,6 @@
+import { Acquisitions } from '../src/renderer/host/acquisitions'
 import { expect, test } from 'bun:test'
-import { acquisitionStatus, isWeekly, songStatus, splitSongs } from '../src/shared/discovery'
+import { acquisitionStatus, countsAsPlay, isWeekly, songStatus, splitSongs } from '../src/shared/discovery'
 import { childToTrack, SubsonicClient } from '../src/shared/subsonic/client'
 
 const song = { id: 'song', title: 'Song' }
@@ -52,4 +53,59 @@ test('only the flag identifies an outside track, including on an old queue after
 test('weekly playlist is identified by its comment regardless of display language', () => {
   expect(isWeekly({ id: '1', name: 'A', comment: 'hibiki:weekly 2026' })).toBe(true)
   expect(isWeekly({ id: '2', name: 'hibiki:weekly' })).toBe(false)
+})
+
+
+test('outside counts the ranges heard, never the seek position or four-minute cap', () => {
+  const ranges = (end: number): TimeRanges => ({ length: 2, start: (i) => i ? 100 : 0, end: (i) => i ? end : 50 })
+  expect(countsAsPlay(true, 500, 500, ranges(499))).toBe(false)
+  expect(countsAsPlay(true, 500, 500, ranges(500))).toBe(true)
+  expect(countsAsPlay(true, 500, 240, ranges(240))).toBe(false)
+  expect(countsAsPlay(false, 500, 240)).toBe(true)
+  expect(countsAsPlay(false, 100, 50)).toBe(true)
+  expect(countsAsPlay(false, 30, 20)).toBe(false)
+})
+
+test('the monitor never polls or saves on a plain server', async () => {
+  const { client, calls } = server(false)
+  const monitor = new Acquisitions(client, () => {})
+  await monitor.start()
+  await monitor.save('song')
+  await monitor.refresh()
+  expect(calls).toHaveLength(1)
+  monitor.stop()
+})
+
+test('save failure is retryable and done resolves the original id to the scanned copy', async () => {
+  const { client } = server(true)
+  let attempts = 0
+  let done = false
+  client.star = async () => {
+    if (++attempts === 1) throw new Error('offline')
+  }
+  client.getAcquisitions = async () => attempts < 2 ? [] : [
+    { id: 'song', state: done ? 'done' : 'queued', libraryId: done ? 'new' : null }
+  ]
+  const events: string[] = []
+  const monitor = new Acquisitions(client, ({ saves }) => {
+    if (saves.song) events.push(saves.song.libraryId ?? saves.song.status)
+  })
+  await monitor.start()
+  await monitor.save('song')
+  await monitor.save('song')
+  await monitor.save('song')
+  done = true
+  await monitor.refresh()
+  expect(attempts).toBe(2)
+  expect(events).toEqual(['saving', 'failed', 'saving', 'new'])
+  monitor.stop()
+})
+
+test('successful empty Octo replies can omit the result container', async () => {
+  const client = new SubsonicClient({ server: 'https://example.invalid', username: '', token: '', salt: '' },
+    async () => Response.json({ 'subsonic-response': { status: 'ok' } }))
+  expect(await client.outsideRadio('seed')).toEqual([])
+  expect(await client.getSimilarSongs2('seed')).toEqual([])
+  expect(await client.search3('missing')).toEqual({ artists: [], albums: [], songs: [] })
+  expect(await client.getAcquisitions()).toEqual([])
 })

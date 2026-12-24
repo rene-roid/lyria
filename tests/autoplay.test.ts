@@ -90,6 +90,10 @@ function start(similar: (id: string) => Promise<Track[]> = async () => []) {
   const client = {
     streamUrl: (id: string) => `stream:${id}`,
     scrobble: async () => ({}),
+    outsideRadio: (id: string) => {
+      asked.push('outside:' + id)
+      return similar(id)
+    },
     getSimilarSongs2: (id: string) => {
       asked.push(id)
       return similar(id)
@@ -322,4 +326,123 @@ describe("the don't-play list", () => {
     audio.finish()
     expect(audio.src).toBe('stream:a')
   })
+})
+
+const outside = (id: string): Track => ({ ...song(id), isExternal: true })
+
+describe('outside radio', () => {
+  test('refills at five with the last completed song, ignoring skips, duplicates, blocks and imports', async () => {
+    const { asked, send, queue } = start(async () => [
+      song('own'), ...['a', 'x', 'x', 'blocked', 'saved'].map(outside)
+    ])
+    engine.setBlocked({ songs: [{ id: 'blocked', name: 'Blocked' }], artists: [] })
+    engine.setSaves({ saved: { status: 'done' } })
+    send('setQueue', { tracks: 'abcdefgh'.split('').map(outside), radioSeed: song('seed') })
+    await settle()
+    audio.finish()
+    await settle()
+    expect(asked).toEqual([])
+    send('next', undefined)
+    await settle()
+    expect(asked).toEqual(['outside:a'])
+    expect(queue()).toBe('a b c d e f g h | x')
+  })
+
+  test('an old radio response cannot replace a new queue', async () => {
+    const answer = later()
+    const { send, asked, queue } = start(() => answer.promise)
+    send('setQueue', { tracks: [outside('a')], radioSeed: song('seed') })
+    await settle()
+    expect(asked).toEqual(['outside:seed'])
+    send('setQueue', { tracks: [song('b'), song('c')] })
+    answer.resolve([outside('late')])
+    await settle()
+    expect(queue()).toBe('b c')
+  })
+
+  test('only preloads the next playable song when playback actually starts', async () => {
+    const { send } = start()
+    const requested: string[] = []
+    engine.findLocal = async (id) => {
+      requested.push(id)
+      return null
+    }
+    engine.fetchCached = async (id) => {
+      requested.push(id)
+      return null
+    }
+    engine.setBlocked({ songs: [{ id: 'blocked', name: 'Blocked' }], artists: [] })
+    send('setQueue', { tracks: [outside('a'), song('blocked'), song('b'), song('c')], autoplay: false })
+    await settle()
+    expect(requested).toEqual([])
+    send('play', undefined)
+    await settle()
+    expect(requested).toEqual(['a'])
+    audio.dispatchEvent(new Event('playing'))
+    audio.dispatchEvent(new Event('playing'))
+    await settle()
+    expect(requested).toEqual(['a', 'b'])
+  })
+
+  test('a completed outside play reports once, with no report at halfway or on an early skip', async () => {
+    const { send } = start()
+    const reports: string[] = []
+    engine.reportPlay = (track) => reports.push(track.id)
+    send('setQueue', { tracks: [outside('a'), outside('b'), song('c')] })
+    await settle()
+    audio.currentTime = 50
+    audio.dispatchEvent(new Event('timeupdate'))
+    send('next', undefined)
+    await settle()
+    expect(reports).toEqual([])
+    audio.finish()
+    await settle()
+    audio.currentTime = 50
+    audio.dispatchEvent(new Event('timeupdate'))
+    audio.finish()
+    expect(reports).toEqual(['b', 'c'])
+  })
+})
+
+test('a warmed external stream is reused once and replaced when the queue changes', async () => {
+  const { send } = start()
+  const original = globalThis.fetch
+  const requests: string[] = []
+  globalThis.fetch = (async (url: string) => {
+    requests.push(url)
+    return new Response(new Uint8Array([0]))
+  }) as unknown as typeof fetch
+  try {
+    send('setQueue', { tracks: ['one', 'two', 'three'].map(outside) })
+    await settle()
+    expect(requests).toEqual([])
+    audio.dispatchEvent(new Event('playing'))
+    await settle()
+    expect(requests).toEqual(['stream:two'])
+    send('next', undefined)
+    await settle()
+    expect(audio.src.startsWith('blob:')).toBe(true)
+    audio.dispatchEvent(new Event('playing'))
+    await settle()
+    expect(requests).toEqual(['stream:two', 'stream:three'])
+    send('setQueue', { tracks: [song('replacement'), song('other')] })
+    expect(audio.src).toBe('stream:replacement')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('interrupted outside audio stays on the same song and does not submit a play', async () => {
+  const { send } = start()
+  const reports: string[] = []
+  engine.reportPlay = (track) => reports.push(track.id)
+  engine.checkOnline = async () => false
+  engine.available = async () => ['b']
+  send('setQueue', { tracks: [outside('a'), song('b')] })
+  await settle()
+  audio.dispatchEvent(new Event('error'))
+  await settle()
+  expect(engine.current?.id).toBe('a')
+  expect(audio.paused).toBe(true)
+  expect(reports).toEqual([])
 })

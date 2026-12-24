@@ -37,13 +37,14 @@ export function TitleBar() {
   const [query, setQuery] = useState('')
 
   useEffect(() => {
-    if (view.name !== 'search') setQuery('')
+    setQuery(view.name === 'search' ? view.query : '')
   }, [view])
 
   useEffect(() => {
     if (!query.trim()) return
     const t = window.setTimeout(() => {
       const current = useNav.getState().view
+      if (current.name === 'search' && current.query === query.trim()) return
       if (current.name === 'search') {
         useNav.setState((s) => {
           const history = [...s.history]
@@ -56,6 +57,11 @@ export function TitleBar() {
     }, 250)
     return () => window.clearTimeout(t)
   }, [query])
+
+  const clear = (): void => {
+    setQuery('')
+    if (view.name === 'search') nav.back()
+  }
 
   return (
     <header className="drag grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-4 bg-surface pl-4 pr-[140px]">
@@ -92,9 +98,9 @@ export function TitleBar() {
           />
           <input
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => e.target.value ? setQuery(e.target.value) : clear()}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') setQuery('')
+              if (e.key === 'Escape') clear()
             }}
             id="search"
             placeholder="What do you want to play?"
@@ -104,7 +110,7 @@ export function TitleBar() {
           {query && (
             <button
               className="absolute top-1/2 right-3 -translate-y-1/2 text-ink-2 hover:text-ink"
-              onClick={() => setQuery('')}
+              onClick={clear}
               title="Clear"
             >
               <X size={18} />

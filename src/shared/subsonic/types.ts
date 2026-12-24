@@ -118,7 +118,7 @@ export interface AlbumList2Response {
 }
 
 export interface Search3Response {
-  searchResult3: { artist?: ArtistID3[]; album?: AlbumID3[]; song?: Child[] }
+  searchResult3?: { artist?: ArtistID3[]; album?: AlbumID3[]; song?: Child[] }
 }
 
 export interface PlaylistsResponse {
@@ -134,7 +134,7 @@ export interface RandomSongsResponse {
 }
 
 export interface SimilarSongs2Response {
-  similarSongs2: { song?: Child[] }
+  similarSongs2?: { song?: Child[] }
 }
 
 export interface TopSongsResponse {

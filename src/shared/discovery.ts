@@ -31,3 +31,12 @@ export function splitSongs(songs: Track[], saves: Saves) {
 }
 
 export const isWeekly = (p: Playlist): boolean => !!p.comment?.startsWith('hibiki:weekly')
+
+/** Seeking over a song must not turn a preview into a server download. */
+export function countsAsPlay(external: boolean, duration: number, position: number, played?: TimeRanges): boolean {
+  if (!Number.isFinite(duration) || duration <= 0) return false
+  if (!external) return duration > 30 && (position >= duration / 2 || position >= 240)
+  let heard = 0
+  if (played) for (let i = 0; i < played.length; i++) heard += played.end(i) - played.start(i)
+  return heard >= duration * 0.9
+}

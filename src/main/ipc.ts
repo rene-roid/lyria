@@ -65,6 +65,15 @@ export function setPlayerHooks(h: Hooks): void {
 
 function applyEvent<K extends PlayerEventName>(event: K, payload: PlayerEvents[K]): void {
   switch (event) {
+    case 'discoveryChanged': {
+      const { discovery, saves } = payload as PlayerEvents['discoveryChanged']
+      playerState.discovery = discovery
+      playerState.saves = saves
+      break
+    }
+    case 'bufferingChanged':
+      playerState.buffering = (payload as PlayerEvents['bufferingChanged']).buffering
+      break
     case 'hostReady':
       playerState.hostReady = (payload as PlayerEvents['hostReady']).ready
       break
@@ -283,7 +292,7 @@ export function setupIpc(): void {
     if (windowNameOf(e.sender.id) !== 'host' || typeof track?.id !== 'string') return
     const at = Number(time) || Date.now()
     playHistory.recordPlay(track, at)
-    scrobbles.submit(track.id, at)
+    scrobbles.submit(track.id, at, track.isExternal)
   })
   ipcMain.handle('cache:stats', () => audioCache.stats())
   ipcMain.handle('cache:clear', () => audioCache.clear())

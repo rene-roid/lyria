@@ -2,7 +2,8 @@ import { Maximize2, X } from 'lucide-react'
 import { MINI_LAYOUTS, type CardSize } from '@shared/types'
 import { bootstrap } from '@renderer/shared/bootstrap'
 import { Cover } from '@renderer/shared/Cover'
-import { Elapsed, ProgressLine, SeekBar, TransportControls } from '@renderer/shared/Controls'
+import { SongStatus } from '@renderer/shared/SongStatus'
+import { LikeButton, useStar, Elapsed, ProgressLine, SeekBar, TransportControls } from '@renderer/shared/Controls'
 import { useOverlayChrome } from '@renderer/shared/overlay'
 import { usePlayerState } from '@renderer/shared/playerStore'
 import { useSettings } from '@renderer/shared/sessionStore'
@@ -27,6 +28,7 @@ function MiniPlayer() {
   const o = useSettings().mini
   const { card, style } = useOverlayChrome(o)
   const track = usePlayerState((s) => s.track)
+  const star = useStar(track)
   const l = MINI_LAYOUTS[o.size]
   const t = TEXT[o.size]
 
@@ -36,10 +38,16 @@ function MiniPlayer() {
         <CardBackdrop look={o} coverId={track?.coverArt} bars={32} />
         <div className="relative shrink-0 rounded-md shadow-[0_2px_8px_rgb(0_0_0/0.35)]" style={{ width: l.cover, height: l.cover }}>
           <Cover id={track?.coverArt} size={o.size === 'large' ? 300 : 200} className="h-full w-full" />
+          {track?.isExternal && !o.like && (
+            <LikeButton star={star} className="no-drag absolute bottom-1 left-1 h-6 w-6 bg-black/75" size={14} />
+          )}
         </div>
         <div className="relative flex min-w-0 flex-1 flex-col justify-between self-stretch">
           <div className="text-shadow min-w-0 pr-12">
-            <div className={`truncate font-semibold leading-tight ${t.title}`}>{track?.title ?? 'Nothing playing'}</div>
+            <div className="flex items-center gap-1.5">
+              <div className={`truncate font-semibold leading-tight ${t.title}`}>{track?.title ?? 'Nothing playing'}</div>
+              {track?.isExternal && <SongStatus track={track} compact />}
+            </div>
             <div className={`truncate text-ink-2 ${t.artist}`}>{track?.artist ?? 'Pick something in Lyria'}</div>
             {t.album && track?.album && <div className="truncate text-[12px] text-ink-3">{track.album}</div>}
           </div>

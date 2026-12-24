@@ -1,6 +1,7 @@
 import { SubsonicClient } from '@shared/subsonic/client'
 import type { Session } from '@shared/types'
 import { toOpus, toWebp } from './compress'
+import { Acquisitions } from './acquisitions'
 import { AudioEngine } from './engine'
 
 /**
@@ -42,7 +43,13 @@ function describe(payload: unknown): string {
   return parts.length ? ` ${parts.join(' ').slice(0, 80)}` : ''
 }
 
+let acquisitions: Acquisitions | undefined
+
 host.onCommand((cmd, payload) => {
+  if (cmd === 'saveExternal') {
+    void acquisitions?.save((payload as { id: string }).id)
+    return
+  }
   log(`cmd ${cmd}${describe(payload)}`)
   engine.handle(cmd, payload)
 })
@@ -76,7 +83,14 @@ async function boot(): Promise<void> {
   let active: string | null = null
   const applySession = (session: Session | null): void => {
     active = session?.server ?? null
-    engine.setClient(session ? new SubsonicClient(session) : null)
+    const client = session ? new SubsonicClient(session) : null
+    engine.setClient(client)
+    acquisitions?.stop()
+    acquisitions = client ? new Acquisitions(client, (state) => {
+      engine.setSaves(state.saves)
+      host.emit('discoveryChanged', state)
+    }) : undefined
+    void acquisitions?.start()
     log(session ? `session for ${session.username}@${session.server}` : 'no session')
   }
 

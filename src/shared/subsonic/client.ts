@@ -82,7 +82,7 @@ export function childToTrack(c: Child): Track {
     year: c.year,
     genre: c.genre,
     coverArt: c.coverArt ?? c.albumId,
-    starred: Boolean(c.starred),
+    starred: c.isExternal && !c.starred ? undefined : Boolean(c.starred),
     bitRate: c.bitRate,
     suffix: c.suffix,
     playCount: c.playCount,
@@ -202,10 +202,10 @@ export class SubsonicClient {
   }
 
   async getAcquisitions(): Promise<Acquisition[]> {
-    const r = await this.call<{ acquisitions: { acquisition?: Acquisition[] } }>(
+    const r = await this.call<{ acquisitions?: { acquisition?: Acquisition[] } }>(
       'getAcquisitions', {}, { signal: AbortSignal.timeout(10000) }
     )
-    return r.acquisitions.acquisition ?? []
+    return r.acquisitions?.acquisition ?? []
   }
 
   async getSong(id: string): Promise<Track> {
@@ -217,7 +217,12 @@ export class SubsonicClient {
     const r = await this.call<SimilarSongs2Response>(
       'getSimilarSongs2', { id, count: 25, octoOutsideOnly: true }, { signal: AbortSignal.timeout(30000) }
     )
-    return (r.similarSongs2.song ?? []).filter((t) => t.isExternal === true).map(childToTrack)
+    const seen = new Set([id])
+    return (r.similarSongs2?.song ?? []).filter((t) => {
+      if (t.isExternal !== true || seen.has(t.id)) return false
+      seen.add(t.id)
+      return true
+    }).map(childToTrack)
   }
 
   // ---- browsing ------------------------------------------------------------
@@ -273,7 +278,7 @@ export class SubsonicClient {
    */
   async getSimilarSongs2(id: string, count = 50): Promise<Track[]> {
     const r = await this.call<SimilarSongs2Response>('getSimilarSongs2', { id, count })
-    return (r.similarSongs2.song ?? []).map(childToTrack)
+    return (r.similarSongs2?.song ?? []).map(childToTrack)
   }
 
   /** An artist's most popular songs, by name. Empty, like getSimilarSongs2, without an agent. */
@@ -314,9 +319,9 @@ export class SubsonicClient {
       songCount: counts.songCount ?? 40
     })
     return {
-      artists: r.searchResult3.artist ?? [],
-      albums: r.searchResult3.album ?? [],
-      songs: (r.searchResult3.song ?? []).map(childToTrack)
+      artists: r.searchResult3?.artist ?? [],
+      albums: r.searchResult3?.album ?? [],
+      songs: (r.searchResult3?.song ?? []).map(childToTrack)
     }
   }
 
@@ -337,7 +342,7 @@ export class SubsonicClient {
         songCount: PAGE,
         songOffset: page * PAGE
       })
-      const songs = r.searchResult3.song ?? []
+      const songs = r.searchResult3?.song ?? []
       credited.push(...songs.filter((c) => c.artistId === id || c.artists?.some((a) => a.id === id)))
       if (songs.length < PAGE) break
     }
@@ -384,7 +389,7 @@ export class SubsonicClient {
 
   star(id: string | string[], kind: 'song' | 'album' | 'artist' = 'song'): Promise<unknown> {
     const key = kind === 'song' ? 'id' : kind === 'album' ? 'albumId' : 'artistId'
-    return this.call('star', { [key]: id })
+    return this.call('star', { [key]: id }, { signal: AbortSignal.timeout(30_000) })
   }
 
   unstar(id: string | string[], kind: 'song' | 'album' | 'artist' = 'song'): Promise<unknown> {
@@ -394,7 +399,7 @@ export class SubsonicClient {
 
   /** `time` is when it was played, in ms; a play held back while offline keeps its own. */
   scrobble(id: string, submission: boolean, time = Date.now()): Promise<unknown> {
-    return this.call('scrobble', { id, submission, time })
+    return this.call('scrobble', { id, submission, time }, { signal: AbortSignal.timeout(10_000) })
   }
 
   // ---- lyrics --------------------------------------------------------------
