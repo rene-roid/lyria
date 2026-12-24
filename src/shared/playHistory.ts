@@ -8,7 +8,7 @@ import type { Track } from './types'
  */
 
 /** What a play is recorded with: the song, and what the mixes rank artists, albums and genres by. */
-export type PlayedTrack = Pick<Track, 'id' | 'artist' | 'artistId' | 'album' | 'albumId' | 'genre'>
+export type PlayedTrack = Pick<Track, 'id' | 'isExternal' | 'artist' | 'artistId' | 'album' | 'albumId' | 'genre'>
 
 export interface LocalPlays extends Omit<PlayedTrack, 'id'> {
   count: number

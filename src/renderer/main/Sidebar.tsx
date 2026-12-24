@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Disc3,
   EyeOff,
   Film,
@@ -21,6 +22,7 @@ import { downloadKey, viewKey } from '@shared/types'
 import { MIX_SECTIONS, withoutHidden } from '@shared/navimix'
 import type { Playlist } from '@shared/subsonic/types'
 import { Cover } from '@renderer/shared/Cover'
+import { usePlayerState } from '@renderer/shared/playerStore'
 import { useClient } from '@renderer/shared/sessionStore'
 import { nav, useNav, type View } from './nav'
 import { playlists, savedFirst, useHiddenPlaylists, useSavedPlaylists, useServerPlaylists } from './playlists'
@@ -334,7 +336,7 @@ function Library() {
                 view={{ name: 'playlist', id: p.id }}
                 art={<Cover id={p.coverArt} size={96} className="h-12 w-12" />}
                 title={p.name}
-                subtitle={`Playlist • ${p.owner ?? `${p.songCount ?? 0} songs`}`}
+                subtitle={`Playlist • ${p.owner || `${p.songCount ?? 0} songs`}`}
                 saved={saved.includes(p.id)}
               />
             ))}
@@ -476,6 +478,7 @@ function savedNavHeight(): number | undefined {
  * than its links, and gives way to the library when the window is too short for both.
  */
 export function Sidebar() {
+  const discovery = usePlayerState((s) => s.discovery)
   const nav = useRef<HTMLElement>(null)
   const [height, setHeight] = useState(savedNavHeight)
   const drag = useRef<{ y: number; from: number } | null>(null)
@@ -501,6 +504,7 @@ export function Sidebar() {
         className="min-h-14 overflow-y-auto rounded-lg bg-surface-2 px-2 py-2"
       >
         <NavItem view={{ name: 'home' }} icon={<Home size={22} />} label="Home" />
+        {discovery && <NavItem view={{ name: 'discover' }} icon={<Compass size={22} />} label="Discover" />}
         <NavItem view={{ name: 'albums' }} icon={<Disc3 size={22} />} label="Albums" />
         <NavItem view={{ name: 'soundtracks' }} icon={<Film size={22} />} label="Soundtracks" />
         <NavItem view={{ name: 'artists' }} icon={<Mic2 size={22} />} label="Artists" />

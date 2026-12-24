@@ -1,3 +1,5 @@
+import { splitSongs } from '@shared/discovery'
+import { usePlayerState } from '@renderer/shared/playerStore'
 import { useClient } from '@renderer/shared/sessionStore'
 import { AlbumCard, ArtistCard, CardGrid } from '../components/AlbumCard'
 import { TrackList } from '../components/TrackList'
@@ -6,6 +8,7 @@ import { useAsync } from '../useAsync'
 
 export function SearchView({ query }: { query: string }) {
   const client = useClient()
+  const saves = usePlayerState((s) => s.saves)
   const state = useAsync(undefined, () => (query ? client?.search3(query) : undefined), [client, query])
 
   if (!query) return <Empty>Type to search your library</Empty>
@@ -13,16 +16,23 @@ export function SearchView({ query }: { query: string }) {
   if (state.error) return <ErrorBox message={state.error} onRetry={state.reload} />
   const r = state.data
   if (!r) return null
+  const { library, outside } = splitSongs(r.songs, saves)
   const nothing = !r.songs.length && !r.albums.length && !r.artists.length
 
   return (
     <div>
       <PageTitle title={`Results for “${query}”`} />
       {nothing && <Empty>Nothing found</Empty>}
-      {r.songs.length > 0 && (
+      {library.length > 0 && (
         <section className="mb-8">
-          <SectionHeader title="Songs" />
-          <TrackList tracks={r.songs} />
+          <SectionHeader title={outside.length ? 'In your library' : 'Songs'} />
+          <TrackList tracks={library} />
+        </section>
+      )}
+      {outside.length > 0 && (
+        <section className="mb-8">
+          <SectionHeader title="Not in your library" />
+          <TrackList tracks={outside} origin={null} />
         </section>
       )}
       {r.albums.length > 0 && (

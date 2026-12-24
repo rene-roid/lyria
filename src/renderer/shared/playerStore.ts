@@ -25,6 +25,8 @@ export function initPlayerBridge(): void {
 
   void player.getState().then((s) => set({ ...s }))
 
+  player.on('discoveryChanged', ({ discovery, saves }) => set({ discovery, saves }))
+  player.on('bufferingChanged', ({ buffering }) => set({ buffering }))
   player.on('hostReady', ({ ready }) => set({ hostReady: ready }))
   player.on('trackChanged', ({ track, index }) =>
     set({ track, index, position: 0, duration: track?.duration ?? 0 })
@@ -61,6 +63,8 @@ export const player = {
   setVolume: (volume: number) => send('setVolume', { volume }),
   setMuted: (muted: boolean) => send('setMuted', { muted }),
   setQueue: (tracks: Track[], index = 0, autoplay = true) => send('setQueue', { tracks, index, autoplay }),
+  saveExternal: (id: string, keepKey?: string) => send('saveExternal', { id, keepKey }),
+  outsideRadio: (tracks: Track[], radioSeed: Track, index: number) => send('setQueue', { tracks, radioSeed, index }),
   playRadio: (track: Track) => send('playRadio', { track }),
   addToQueue: (tracks: Track[], next = false) => send('addToQueue', { tracks, next }),
   playAt: (index: number) => send('playAt', { index }),

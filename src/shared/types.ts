@@ -3,10 +3,12 @@
  * Every visible window is a pure subscriber of PlayerEvents and only ever sends PlayerCommands.
  */
 
+import type { Saves } from './discovery'
 import type { AlbumListType, Playlist } from './subsonic/types'
 import { defaultAuroraOptions, type AuroraOptions, type BackgroundKind } from './aurora'
 
 export interface Track {
+  isExternal?: boolean
   id: string
   title: string
   artist: string
@@ -96,6 +98,9 @@ export function replayGainFactor(gain: Track['gain'], mode: NormalizeMode): numb
 export type RepeatMode = 'off' | 'all' | 'one'
 
 export interface PlayerState {
+  discovery: boolean
+  saves: Saves
+  buffering: boolean
   hostReady: boolean
   track: Track | null
   index: number
@@ -112,6 +117,9 @@ export interface PlayerState {
 }
 
 export const initialPlayerState: PlayerState = {
+  discovery: false,
+  saves: {},
+  buffering: false,
   hostReady: false,
   track: null,
   index: -1,
@@ -142,6 +150,8 @@ export function starredCopy<T extends Track | null>(track: T, id: string, starre
 
 /** Events emitted by the audio host and relayed by main to every window. */
 export interface PlayerEvents {
+  discoveryChanged: Pick<PlayerState, 'discovery' | 'saves'>
+  bufferingChanged: { buffering: boolean }
   hostReady: { ready: boolean }
   trackChanged: { track: Track | null; index: number }
   playStateChanged: { playing: boolean }
@@ -168,7 +178,8 @@ export interface PlayerCommands {
   seek: { position: number }
   setVolume: { volume: number }
   setMuted: { muted: boolean }
-  setQueue: { tracks: Track[]; index?: number; autoplay?: boolean }
+  saveExternal: { id: string; keepKey?: string }
+  setQueue: { tracks: Track[]; index?: number; autoplay?: boolean; radioSeed?: Track }
   /** Play the song on its own, then songs like it once the host has found them. */
   playRadio: { track: Track }
   addToQueue: { tracks: Track[]; next?: boolean }
@@ -251,6 +262,7 @@ export type MixKind = 'genre' | 'mood' | 'artist' | DiscoveryKind
 /** Every navigable page of the main window. Lives here because `recents` persists it. */
 export type View =
   | { name: 'home' }
+  | { name: 'discover'; seed?: Track }
   /** `sort` is where "Show all" on a Home shelf lands; the page itself starts at A-Z. */
   | { name: 'albums'; sort?: AlbumListType }
   | { name: 'soundtracks' }

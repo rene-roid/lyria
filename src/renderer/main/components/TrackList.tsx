@@ -19,8 +19,11 @@ import {
 import { isBlocked, withBlock, type Blocked, type BlockedEntry, type RecentItem, type Track } from '@shared/types'
 import { formatTime } from '@shared/format'
 import { parseMix } from '@shared/navimix'
+import { isWeekly, songStatus } from '@shared/discovery'
+import { heartLabel, SongStatus, useSongStatus } from '@renderer/shared/SongStatus'
+import { notify } from './Notice'
 import { Cover } from '@renderer/shared/Cover'
-import { player, usePlayerState } from '@renderer/shared/playerStore'
+import { player, usePlayerState, usePlayerStore } from '@renderer/shared/playerStore'
 import { useClient, useSettings } from '@renderer/shared/sessionStore'
 import { nav } from '../nav'
 import { useOffline, useOnDevice } from '../offline'
@@ -41,11 +44,16 @@ const UNPLAYABLE_HINT: Record<NonNullable<Unplayable>, string> = {
 
 const songEntry = (t: Track): BlockedEntry => ({ id: t.id, name: t.title, by: t.artist })
 
+const columns = 'grid items-center gap-3 grid-cols-[24px_minmax(0,1fr)_28px_38px] ' +
+  '@md/tracks:grid-cols-[40px_minmax(0,1fr)_100px_48px] ' +
+  '@2xl/tracks:grid-cols-[40px_minmax(0,1.3fr)_minmax(0,1fr)_110px_60px]'
+
 export function TrackList({
   tracks,
   showAlbum = true,
   showCover = true,
   numbered = false,
+  onPlayTrack,
   discs = false,
   onRemove,
   removeLabel = 'Remove',
@@ -56,6 +64,7 @@ export function TrackList({
   showAlbum?: boolean
   showCover?: boolean
   numbered?: boolean
+  onPlayTrack?: (index: number) => void
   /** Insert a "Disc N" heading per disc. Ignored when the tracks all sit on one disc. */
   discs?: boolean
   /** Given, the context menu offers a removal entry for the rows at `indexes`, in list order. */
@@ -106,18 +115,28 @@ export function TrackList({
   // which would hand every row a new function on every toggle and undo their memoisation.
   const starredRef = useRef(starred)
   starredRef.current = starred
-  const isStarred = (t: Track): boolean => starred[t.id] ?? Boolean(t.starred)
+  const saves = usePlayerState((s) => s.saves)
+  useEffect(() => window.lyria.player.on('starChanged', ({ id, starred }) => {
+    setStarred((s) => ({ ...s, [id]: starred }))
+  }), [])
+  const isStarred = (t: Track): boolean => t.isExternal
+    ? saves[t.id]?.status === 'saving' || (saves[t.id]?.status === 'done' && (starred[t.id] ?? t.starred ?? true))
+    : starred[t.id] ?? Boolean(t.starred)
 
   const toggleStar = useCallback(
     async (t: Track): Promise<void> => {
       if (!client) return
-      const next = !(starredRef.current[t.id] ?? Boolean(t.starred))
+      const saves = usePlayerStore.getState().saves
+      if (songStatus(t, saves)) return player.saveExternal(t.id, saves[t.id]?.keepKey)
+      const id = (t.isExternal && saves[t.id]?.libraryId) || t.id
+      const next = !(starredRef.current[t.id] ?? (t.starred ?? !!t.isExternal))
       setStarred((s) => ({ ...s, [t.id]: next }))
       try {
-        await (next ? client.star(t.id) : client.unstar(t.id))
+        await (next ? client.star(id) : client.unstar(id))
         player.setStarred(t.id, next)
       } catch {
         setStarred((s) => ({ ...s, [t.id]: !next }))
+        notify('Could not update Liked Songs', true)
       }
     },
     [client]
@@ -126,8 +145,12 @@ export function TrackList({
   // Handed to every row, so they have to hold still while the list re-renders around them. Rows
   // from nowhere in particular, like search hits, play on their own and autoplay carries on from them.
   const onPlay = useCallback(
-    (index: number) => (origin === undefined ? playFrom([tracks[index]]) : playFrom(tracks, index, origin, from)),
-    [tracks, origin, from]
+    (index: number) => {
+      if (onPlayTrack) onPlayTrack(index)
+      else if (origin === undefined) playFrom([tracks[index]])
+      else playFrom(tracks, index, origin, from)
+    },
+    [tracks, origin, from, onPlayTrack]
   )
   const onMenu = useCallback(
     (e: React.MouseEvent, index: number) => {
@@ -145,7 +168,9 @@ export function TrackList({
   )
 
   const setStarredAll = async (ts: Track[], next: boolean): Promise<void> => {
-    const ids = [...new Set(ts.filter((t) => isStarred(t) !== next).map((t) => t.id))]
+    const changed = ts.filter((t) => isStarred(t) !== next)
+    for (const t of changed) if (t.isExternal) void toggleStar(t)
+    const ids = [...new Set(changed.filter((t) => !t.isExternal).map((t) => t.id))]
     if (!client || !ids.length) return
     const mark = (value: boolean): void => setStarred((s) => ({ ...s, ...Object.fromEntries(ids.map((id) => [id, value])) }))
     mark(next)
@@ -154,6 +179,7 @@ export function TrackList({
       for (const id of ids) player.setStarred(id, next)
     } catch {
       mark(!next)
+      notify('Could not update Liked Songs', true)
     }
   }
 
@@ -176,13 +202,13 @@ export function TrackList({
       ref={listRef}
       tabIndex={0}
       onKeyDown={onKeyDown}
-      className="rounded-md text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+      className="@container/tracks rounded-md text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
     >
-      <div className="grid grid-cols-[40px_1fr_auto] items-center gap-3 border-b border-stroke px-3 pb-2 text-xs font-semibold uppercase tracking-wider text-ink-3 md:grid-cols-[40px_1fr_1fr_110px_60px]">
+      <div className={`${columns} border-b border-stroke px-3 pb-2 text-xs font-semibold uppercase tracking-wider text-ink-3`}>
         <div className="text-center">#</div>
         <div>Title</div>
-        {showAlbum ? <div className="hidden md:block">Album</div> : <div className="hidden md:block" />}
-        <div className="hidden md:block" />
+        {showAlbum ? <div className="hidden @2xl/tracks:block">Album</div> : <div className="hidden @2xl/tracks:block" />}
+        <div />
         <div className="text-right">Time</div>
       </div>
       {tracks.map((t, i) => {
@@ -294,18 +320,19 @@ const TrackRow = memo(function TrackRow({
   onMenu: (e: React.MouseEvent, index: number) => void
   onToggleStar: (track: Track) => void
 }) {
+  const status = useSongStatus(t)
   return (
     <div
       // A press on one of the row's own buttons or links is for that, not for picking the row.
       onClick={(e) => !(e.target as Element).closest('button, a') && onSelect(e, i)}
       // Shift-clicking a range would otherwise also select the text across it.
       onMouseDown={(e) => e.shiftKey && e.preventDefault()}
-      onDoubleClick={() => !unplayable && onPlay(i)}
+      onDoubleClick={(e) => !unplayable && !(e.target as Element).closest('button, a') && onPlay(i)}
       onContextMenu={(e) => onMenu(e, i)}
       data-selected={selected || undefined}
       title={unplayable ? UNPLAYABLE_HINT[unplayable] : undefined}
       style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 56px' }}
-      className={`group grid grid-cols-[40px_1fr_auto] items-center gap-3 rounded-md px-3 py-1.5 md:grid-cols-[40px_1fr_1fr_110px_60px] ${
+      className={`group ${columns} rounded-md px-3 py-1.5 ${
         selected ? 'bg-white/[0.12]' : 'hover:bg-white/[0.06]'
       } ${
         isCurrent ? 'text-accent' : ''
@@ -322,11 +349,12 @@ const TrackRow = memo(function TrackRow({
         )}
       </div>
       <div className="flex min-w-0 items-center gap-3">
-        {showCover && <Cover id={t.coverArt} size={80} className="h-10 w-10" />}
+        {showCover && <Cover id={t.coverArt} size={80} className="hidden h-10 w-10 @xs/tracks:block" />}
         <div className="min-w-0">
           <div className={`flex items-center gap-1.5 font-medium ${isCurrent ? 'text-accent' : 'text-ink'}`} title={t.title}>
             {unplayable === 'blocked' && <Ban size={12} className="shrink-0 text-ink-2" />}
             <span className="truncate">{t.title}</span>
+            {t.isExternal && <SongStatus track={t} compact />}
           </div>
           <div className="truncate text-xs text-ink-2" title={t.artist}>
             <ArtistLinks track={t} />
@@ -334,8 +362,8 @@ const TrackRow = memo(function TrackRow({
         </div>
       </div>
       {showAlbum ? (
-        <div className="hidden truncate text-ink-2 md:block">
-          {t.albumId ? (
+        <div className="hidden truncate text-ink-2 @2xl/tracks:block">
+          {t.albumId && !t.isExternal ? (
             <button className="truncate hover:underline" onClick={() => nav.go({ name: 'album', id: t.albumId! })}>
               {t.album}
             </button>
@@ -344,26 +372,26 @@ const TrackRow = memo(function TrackRow({
           )}
         </div>
       ) : (
-        <div className="hidden md:block" />
+        <div className="hidden @2xl/tracks:block" />
       )}
-      <div className="hidden items-center justify-end gap-1 md:flex">
+      <div className="flex items-center justify-end gap-1">
         <button
-          className={`icon-btn h-7 w-7 ${fav ? 'text-accent hover:text-accent' : 'opacity-0 group-hover:opacity-100'}`}
-          title={fav ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
-          disabled={!canStar}
+          className={`icon-btn h-7 w-7 ${fav ? 'text-accent hover:text-accent' : status ? 'text-ink-2' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}`}
+          title={heartLabel(status, fav)}
+          disabled={!canStar || status === 'saving'}
           onClick={() => onToggleStar(t)}
         >
           <Heart size={14} fill={fav ? 'currentColor' : 'none'} />
         </button>
         <button
-          className="icon-btn h-7 w-7 opacity-0 group-hover:opacity-100"
+          className="icon-btn h-7 w-7 opacity-0 group-hover:opacity-100 focus:opacity-100 @max-md/tracks:hidden"
           title="Play next"
           onClick={() => player.addToQueue([t], true)}
         >
           <ListEnd size={15} />
         </button>
         <button
-          className="icon-btn h-7 w-7 opacity-0 group-hover:opacity-100"
+          className="icon-btn h-7 w-7 opacity-0 group-hover:opacity-100 focus:opacity-100 @max-md/tracks:hidden"
           title="Add to queue"
           onClick={() => player.addToQueue([t])}
         >
@@ -404,6 +432,8 @@ export function TrackMenu({
   // Which list the menu has turned into, if any: playlists to add to, or the song's artists.
   const [pick, setPick] = useState<'playlist' | 'artist' | null>(null)
   const picking = pick === 'playlist'
+  const status = useSongStatus(track)
+  const discovery = usePlayerState((s) => s.discovery)
   const credits = creditsOf(track)
   const blocked = useSettings().blocked
   const lead = credits[0]
@@ -448,6 +478,11 @@ export function TrackMenu({
           <MenuItem icon={<Radio size={14} />} onClick={run(() => playRadio(track))} disabled={unavailable || !client || offline}>
             Start song radio
           </MenuItem>
+          {discovery && (
+            <MenuItem icon={<Radio size={14} />} onClick={run(() => nav.go({ name: 'discover', seed: track }))} disabled={offline}>
+              Discover similar songs
+            </MenuItem>
+          )}
           <MenuSeparator />
           <MenuItem icon={<Plus size={14} />} onClick={() => setPick('playlist')} disabled={!client || offline} hint="›">
             Add to playlist
@@ -455,9 +490,9 @@ export function TrackMenu({
           <MenuItem
             icon={starred ? <HeartOff size={14} /> : <Heart size={14} />}
             onClick={run(onToggleStar)}
-            disabled={!client || offline}
+            disabled={!client || offline || status === 'saving'}
           >
-            {starred ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+            {heartLabel(status, starred)}
           </MenuItem>
           <MenuSeparator />
           <MenuItem
@@ -474,8 +509,8 @@ export function TrackMenu({
               {leadBlocked ? 'Unblock this artist' : "Don't play this artist"}
             </MenuItem>
           )}
-          {(track.albumId || credits.length > 0) && <MenuSeparator />}
-          {track.albumId && (
+          {((!track.isExternal && track.albumId) || credits.length > 0) && <MenuSeparator />}
+          {!track.isExternal && track.albumId && (
             <MenuItem icon={<Disc3 size={14} />} onClick={run(() => nav.go({ name: 'album', id: track.albumId! }))}>
               Go to album
             </MenuItem>
@@ -593,11 +628,18 @@ function PlaylistPicker({ tracks, onBack, onClose }: { tracks: Track[]; onBack: 
   const revision = usePlaylistsRevision()
   const picked = useAsync('playlists', () => client?.getPlaylists(), [client, revision])
   // A NaviBeat or Explo mix is rewritten by its plugin, so a song added to one would not stay.
-  const ownLists = picked.data?.filter((p) => !parseMix(p.name, p.comment))
+  const ownLists = picked.data?.filter((p) => !isWeekly(p) && !parseMix(p.name, p.comment))
 
-  const addTo = (id: string): void => {
-    void client?.updatePlaylist(id, { songIdToAdd: tracks.map((t) => t.id) })
+  const addTo = async (id: string, name: string): Promise<void> => {
+    if (!client) return
     onClose()
+    try {
+      await client.updatePlaylist(id, { songIdToAdd: tracks.map((t) => t.id) })
+      playlists.changed()
+      notify(`Added ${tracks.length === 1 ? tracks[0].title : tracks.length + ' songs'} to ${name}`)
+    } catch {
+      notify(`Could not add to ${name}. Try again.`, true)
+    }
   }
 
   return (
@@ -620,7 +662,7 @@ function PlaylistPicker({ tracks, onBack, onClose }: { tracks: Track[]; onBack: 
       {picked.error && <MenuLabel>{picked.error}</MenuLabel>}
       {ownLists?.length === 0 && <MenuLabel>No playlists</MenuLabel>}
       {ownLists?.map((p) => (
-        <MenuItem key={p.id} icon={<ListMusic size={14} />} onClick={() => addTo(p.id)}>
+        <MenuItem key={p.id} icon={<ListMusic size={14} />} onClick={() => void addTo(p.id, p.name)}>
           {p.name}
         </MenuItem>
       ))}

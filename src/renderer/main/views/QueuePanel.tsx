@@ -2,6 +2,7 @@ import { ListPlus, Sparkles, Trash2, X } from 'lucide-react'
 import { Fragment, memo, useCallback, useEffect, useRef } from 'react'
 import type { Track } from '@shared/types'
 import { formatTime } from '@shared/format'
+import { SongStatus } from '@renderer/shared/SongStatus'
 import { Cover } from '@renderer/shared/Cover'
 import { player, usePlayerState } from '@renderer/shared/playerStore'
 import { nav } from '../nav'
@@ -90,7 +91,10 @@ const QueueRow = memo(function QueueRow({
     >
       <Cover id={t.coverArt} size={80} className="h-9 w-9" />
       <div className="min-w-0 flex-1">
-        <div className={`truncate font-medium ${current ? 'text-accent' : ''}`}>{t.title}</div>
+        <div className="flex items-center gap-1.5">
+          <span className={`truncate font-medium ${current ? 'text-accent' : ''}`}>{t.title}</span>
+          {t.isExternal && <SongStatus track={t} compact />}
+        </div>
         <div className="truncate text-xs text-ink-2">{t.artist}</div>
       </div>
       <span className="text-[11px] tabular-nums text-ink-3 group-hover:hidden">{formatTime(t.duration)}</span>

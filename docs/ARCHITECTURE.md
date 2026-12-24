@@ -82,6 +82,23 @@ Three on-disk caches live under the user data folder, each with a size and a cle
   One the server cannot take yet is kept in `pending-scrobbles.json` with the time it happened and
   sent, oldest first, when the server answers again.
 
+## Discovery through Octo
+
+The audio host checks for `octoAcquisitions` once per session and shares acquisition state
+with all windows. A track's `isExternal` flag determines its source. Its original ID remains
+playable after import. A completed acquisition removes the cloud indicator, and later heart
+actions use the library ID when available.
+
+The weekly playlist is identified by its `hibiki:weekly` comment prefix. Discovery radios use
+`getSimilarSongs2` with `octoOutsideOnly=true`. The queue asks for another 25 candidates at
+five playable songs remaining, using the last finished track or the original seed before one
+finishes. Opening Discover requests metadata only. Once audio is playing the host can warm the
+next playable track, keeping one outside stream in memory.
+
+An outside song counts at the end or after 90% of its duration has played. Seeking over a
+section adds no listening time. A rejected outside submission can wait for a later retry while
+the queue continues submitting other plays.
+
 ## CORS and the visualiser
 
 `AnalyserNode` needs the stream response to be CORS-readable. Navidrome already sends

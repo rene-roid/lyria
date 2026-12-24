@@ -47,7 +47,7 @@ function MixCard({ seed }: { seed: MixSeed }) {
 const ROWS = {
   // :2 because the cache is on disk and older builds stored bare genre strings under 'mixes'.
   tags: { title: 'Mixed by Lyria', key: 'mixes:2', seeds: (c: SubsonicClient) => mixSeeds(c, librarySources) },
-  discover: { title: 'Discover', key: 'mixes:discover', seeds: (c: SubsonicClient) => discoverySeeds(c, librarySources) }
+  discover: { title: 'From your library', key: 'mixes:discover', seeds: (c: SubsonicClient) => discoverySeeds(c, librarySources) }
 }
 
 /** The day's mixes: one shelf on Home, the full grid on the Mixes page. Nothing until there is play history to seed from. */

@@ -14,7 +14,11 @@ class FakeAudio extends EventTarget {
   duration = 100
   error = null
   src = ''
+  loads = 0
+  readyState = 0
+  HAVE_METADATA = 1
   load(): void {
+    this.loads++
     this.paused = true
     this.ended = false
   }
@@ -40,7 +44,7 @@ class FakeAudio extends EventTarget {
   }
 }
 
-const node = () => ({ connect: () => undefined })
+const node = () => ({ connect: () => undefined, disconnect: () => undefined })
 class FakeContext {
   currentTime = 0
   destination = {}
@@ -90,6 +94,10 @@ function start(similar: (id: string) => Promise<Track[]> = async () => []) {
   const client = {
     streamUrl: (id: string) => `stream:${id}`,
     scrobble: async () => ({}),
+    outsideRadio: (id: string) => {
+      asked.push('outside:' + id)
+      return similar(id)
+    },
     getSimilarSongs2: (id: string) => {
       asked.push(id)
       return similar(id)
@@ -322,4 +330,146 @@ describe("the don't-play list", () => {
     audio.finish()
     expect(audio.src).toBe('stream:a')
   })
+})
+
+const outside = (id: string): Track => ({ ...song(id), isExternal: true })
+
+describe('outside radio', () => {
+  test('refills at five with the last completed song, ignoring skips, duplicates, blocks and imports', async () => {
+    const { asked, send, queue } = start(async () => [
+      song('own'), ...['a', 'x', 'x', 'blocked', 'saved'].map(outside)
+    ])
+    engine.setBlocked({ songs: [{ id: 'blocked', name: 'Blocked' }], artists: [] })
+    engine.setSaves({ saved: { status: 'done' } })
+    send('setQueue', { tracks: 'abcdefgh'.split('').map(outside), radioSeed: song('seed') })
+    await settle()
+    audio.finish()
+    await settle()
+    expect(asked).toEqual([])
+    send('next', undefined)
+    await settle()
+    expect(asked).toEqual(['outside:a'])
+    expect(queue()).toBe('a b c d e f g h | x')
+  })
+
+  test('an old radio response cannot replace a new queue', async () => {
+    const answer = later()
+    const { send, asked, queue } = start(() => answer.promise)
+    send('setQueue', { tracks: [outside('a')], radioSeed: song('seed') })
+    await settle()
+    expect(asked).toEqual(['outside:seed'])
+    send('setQueue', { tracks: [song('b'), song('c')] })
+    answer.resolve([outside('late')])
+    await settle()
+    expect(queue()).toBe('b c')
+  })
+
+  test('only preloads the next playable song when playback actually starts', async () => {
+    const { send } = start()
+    const requested: string[] = []
+    engine.findLocal = async (id) => {
+      requested.push(id)
+      return null
+    }
+    engine.fetchCached = async (id) => {
+      requested.push(id)
+      return null
+    }
+    engine.setBlocked({ songs: [{ id: 'blocked', name: 'Blocked' }], artists: [] })
+    send('setQueue', { tracks: [outside('a'), song('blocked'), song('b'), song('c')], autoplay: false })
+    await settle()
+    expect(requested).toEqual([])
+    send('play', undefined)
+    await settle()
+    expect(requested).toEqual(['a'])
+    audio.dispatchEvent(new Event('playing'))
+    audio.dispatchEvent(new Event('playing'))
+    await settle()
+    expect(requested).toEqual(['a', 'b'])
+  })
+
+  test('a completed outside play reports once, with no report at halfway or on an early skip', async () => {
+    const { send } = start()
+    const reports: string[] = []
+    engine.reportPlay = (track) => reports.push(track.id)
+    send('setQueue', { tracks: [outside('a'), outside('b'), song('c')] })
+    await settle()
+    audio.currentTime = 50
+    audio.dispatchEvent(new Event('timeupdate'))
+    send('next', undefined)
+    await settle()
+    expect(reports).toEqual([])
+    audio.finish()
+    await settle()
+    audio.currentTime = 50
+    audio.dispatchEvent(new Event('timeupdate'))
+    audio.finish()
+    expect(reports).toEqual(['b', 'c'])
+  })
+})
+
+for (const ready of [false, true]) {
+  test(`Next plays the same ${ready ? 'ready' : 'still loading'} outside stream without reloading it`, async () => {
+    const { send } = start()
+    const first = audio
+    send('setQueue', { tracks: ['one', 'two'].map(outside) })
+    await settle()
+    expect(audio).toBe(first)
+    first.dispatchEvent(new Event('playing'))
+    await settle()
+    const warm = audio
+    expect(warm.src).toBe('stream:two')
+    expect(warm.paused).toBe(true)
+    if (ready) warm.readyState = 4
+    send('setVolume', { volume: 0.3 })
+    send('setMuted', { muted: true })
+    send('next', undefined)
+    await settle()
+    expect(warm.paused).toBe(false)
+    expect(warm.loads).toBe(1)
+    expect(warm.volume).toBe(0.3)
+    expect(warm.muted).toBe(true)
+    expect(first.src).toBe('')
+    const reports: string[] = []
+    engine.reportPlay = (track) => reports.push(track.id)
+    first.finish()
+    expect(reports).toEqual([])
+    warm.finish()
+    expect(reports).toEqual(['two'])
+  })
+}
+
+test('replacing the queue releases an unused stream and cancels pending disk checks', async () => {
+  const { send } = start()
+  const first = audio
+  send('setQueue', { tracks: ['one', 'two'].map(outside) })
+  await settle()
+  first.dispatchEvent(new Event('playing'))
+  await settle()
+  const discarded = audio
+  expect(discarded.src).toBe('stream:two')
+  send('setQueue', { tracks: ['three', 'four'].map(outside) })
+  await settle()
+  expect(discarded.src).toBe('')
+  expect(first.src).toBe('stream:three')
+  engine.findLocal = async () => null
+  first.dispatchEvent(new Event('playing'))
+  send('stop', undefined)
+  await settle()
+  expect(audio).toBe(discarded)
+})
+
+test('interrupted outside audio stays on the same song and does not submit a play', async () => {
+  const { send } = start()
+  const reports: string[] = []
+  engine.reportPlay = (track) => reports.push(track.id)
+  engine.checkOnline = async () => false
+  engine.available = async () => ['b']
+  send('setQueue', { tracks: [outside('a'), song('b')] })
+  await settle()
+  audio.dispatchEvent(new Event('error'))
+  await settle()
+  expect(engine.current?.id).toBe('a')
+  expect(audio.paused).toBe(true)
+  expect(reports).toEqual([])
 })

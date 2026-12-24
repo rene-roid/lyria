@@ -10,7 +10,7 @@ import { loadSession } from './credentials'
  * (offline, server down) is kept on disk with the time it happened and sent once it answers again.
  */
 
-type Play = { id: string; time: number; user: string }
+type Play = { id: string; time: number; user: string; external?: boolean }
 
 /** Enough for weeks of offline listening; past it the oldest plays are dropped. */
 const MAX_PENDING = 5000
@@ -43,17 +43,17 @@ function save(): void {
   }
 }
 
-/** A play just finished counting (half the song, or four minutes). */
-export function submit(id: string, time: number): void {
+/** A play crossed its reporting threshold. */
+export function submit(id: string, time: number, external = false): void {
   const user = loadSession()?.username
   if (!user || !id) return
-  pending = [...plays(), { id, time, user }].slice(-MAX_PENDING)
+  pending = [...plays(), { id, time, user, external }].slice(-MAX_PENDING)
   save()
   void flush()
 }
 
 /**
- * Send what is waiting, oldest first, stopping at the first one the server cannot take yet. Asked
+ * Send what is waiting, oldest first, deferring individual rejected external plays. Asked
  * again while a round is still going, it runs once more after it, for plays that came in meanwhile.
  */
 export function flush(): Promise<void> {
@@ -74,7 +74,9 @@ async function send(): Promise<void> {
       // Code 70 is a song the server no longer has: no point keeping it. Anything else (no
       // network, a server error, a rejected login) may well pass later, so wait and retry.
       if (!(e instanceof SubsonicError) || e.code !== 70) {
+        clearTimeout(retry)
         retry = setTimeout(() => void flush(), RETRY_MS)
+        if (play.external) continue
         return
       }
     }

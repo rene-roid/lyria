@@ -11,6 +11,7 @@ import type {
 import { NO_BLOCKS, isBlocked, nextPlayable, replayGainFactor, sanitizeResume } from '@shared/types'
 import type { SubsonicClient } from '@shared/subsonic/client'
 import { clamp } from '@shared/format'
+import { countsAsPlay, songStatus, type Saves } from '@shared/discovery'
 import { radio } from '@shared/radio'
 
 type Emit = <K extends keyof PlayerEvents>(event: K, payload: PlayerEvents[K]) => void
@@ -30,7 +31,9 @@ const RADIO_COUNT = 50
  * Everything else in the app talks to it through PlayerCommands and listens to PlayerEvents.
  */
 export class AudioEngine {
-  private readonly audio = new Audio()
+  private audio = new Audio()
+  private listeners = new AbortController()
+  private source?: MediaElementAudioSourceNode
   private ctx: AudioContext | null = null
   private gain: GainNode | null = null
   private normalize: NormalizeMode = 'off'
@@ -51,6 +54,12 @@ export class AudioEngine {
   private framesWanted = false
   private consecutiveErrors = 0
   private scrobbleSubmitted = false
+  private radioSeed?: Track
+  private saves: Saves = {}
+  private buffering = false
+  private prepared?: { id: string; stream?: HTMLAudioElement; bytes: Promise<Uint8Array | null> }
+  private started = false
+  private opening = false
   /** Seconds to jump to once the next source reports its metadata (restored position). */
   private pendingSeek = 0
   /** Object URL of the cached copy currently playing, so it can be revoked when it is replaced. */
@@ -80,32 +89,39 @@ export class AudioEngine {
     a.preload = 'auto'
     a.volume = 0.8
 
-    a.addEventListener('play', () => {
+    this.bindAudio()
+  }
+
+  private bindAudio(): void {
+    const a = this.audio
+    const on = (name: string, handler: () => void): void =>
+      a.addEventListener(name, handler, { signal: this.listeners.signal })
+    on('play', () => {
       void this.ctx?.resume()
       this.emit('playStateChanged', { playing: true })
       this.startTimers()
       this.maybeAutoplay()
     })
-    a.addEventListener('pause', () => {
+    on('waiting', () => this.setBuffering(!a.paused))
+    on('pause', () => {
+      if (this.opening) return
+      this.setBuffering(false)
       this.emit('playStateChanged', { playing: false })
       this.stopPositionTimer()
       this.emitPosition()
     })
-    a.addEventListener('loadedmetadata', () => {
-      if (this.pendingSeek > 0) {
-        a.currentTime = Math.min(this.pendingSeek, Math.max(0, a.duration - 0.25))
-        this.pendingSeek = 0
-      }
-      this.emitPosition()
-    })
-    a.addEventListener('ended', () => this.onEnded())
-    a.addEventListener('durationchange', () => this.emitPosition())
-    a.addEventListener('seeked', () => this.emitPosition())
-    a.addEventListener('playing', () => {
+    on('loadedmetadata', () => this.onMetadata())
+    on('ended', () => { if (!this.opening) this.onEnded() })
+    on('durationchange', () => this.emitPosition())
+    on('seeked', () => this.emitPosition())
+    on('playing', () => {
       this.consecutiveErrors = 0
+      this.setBuffering(false)
+      this.started = true
+      this.prepareNext()
     })
-    a.addEventListener('timeupdate', () => this.maybeScrobble())
-    a.addEventListener('error', () => void this.onAudioError())
+    on('timeupdate', () => { if (!this.opening) this.maybeScrobble() })
+    on('error', () => void this.onAudioError())
   }
 
   /**
@@ -134,6 +150,8 @@ export class AudioEngine {
 
   private async onAudioError(): Promise<void> {
     const a = this.audio
+    this.setBuffering(false)
+    const token = this.localToken
     const code = a.error?.code
     const track = this.current
     const at = Number.isFinite(a.currentTime) ? a.currentTime : 0
@@ -149,11 +167,21 @@ export class AudioEngine {
     // A server that dropped off the network errors on every track, so retry the same one elsewhere
     // before burning through the queue.
     if (this.consecutiveErrors === 1 && this.recover && (await this.recover())) {
-      this.load(this.index, wasPlaying, at)
+      if (token === this.localToken) this.load(this.index, wasPlaying, at)
       return
     }
     // No server anywhere: carry on with what is on this device instead of failing down the queue.
     if (this.online && this.checkOnline && !(await this.checkOnline().catch(() => true))) this.online = false
+    if (token !== this.localToken) return
+    if (track?.isExternal) {
+      this.audio.pause()
+      this.pendingSeek = at
+      this.audio.removeAttribute('src')
+      this.audio.load()
+      this.emit('playStateChanged', { playing: false })
+      this.emit('error', { message: 'Stream interrupted. Press play to retry.' })
+      return
+    }
     if (!this.online && this.available) {
       this.consecutiveErrors = 0
       this.load(this.index + 1, wasPlaying)
@@ -161,7 +189,7 @@ export class AudioEngine {
     }
     this.emit('error', { message: `Playback error${code ? ` (code ${code})` : ''}: ${track?.title ?? 'unknown track'}` })
     if (this.consecutiveErrors < Math.min(this.queue.length, 5)) {
-      window.setTimeout(() => this.next(true), 400)
+      window.setTimeout(() => { if (token === this.localToken) this.next(true) }, 400)
     } else {
       this.emit('playStateChanged', { playing: false })
     }
@@ -169,13 +197,19 @@ export class AudioEngine {
 
   // ---- wiring ---------------------------------------------------------------
 
+  setSaves(saves: Saves): void {
+    this.saves = saves
+  }
+
   setClient(client: SubsonicClient | null): void {
+    this.cancelPrepared()
     this.client = client
     if (!client) this.handle('stop', undefined)
   }
 
   setOnline(online: boolean): void {
     this.online = online
+    this.prepareNext()
   }
 
   setFramesWanted(wanted: boolean): void {
@@ -198,6 +232,7 @@ export class AudioEngine {
   /** Takes effect from the next song on; the one playing carries on. */
   setBlocked(blocked: Blocked): void {
     this.blocked = blocked
+    this.prepareNext()
     this.maybeAutoplay()
   }
 
@@ -241,14 +276,24 @@ export class AudioEngine {
   handle<K extends PlayerCommandName>(cmd: K, payload: PlayerCommands[K]): void {
     switch (cmd) {
       case 'play':
-        if (!this.audio.src && this.queue.length) this.load(Math.max(this.index, 0), true)
+        if (this.opening) break
+        if (!this.audio.src && this.queue.length) this.load(Math.max(this.index, 0), true, this.pendingSeek)
         else void this.safePlay()
         break
       case 'pause':
+        if (this.opening) {
+          this.localToken++
+          this.opening = false
+          this.setBuffering(false)
+          this.audio.removeAttribute('src')
+          this.audio.load()
+          this.emit('playStateChanged', { playing: false })
+        }
         this.audio.pause()
         break
       case 'toggle':
-        if (this.audio.paused) this.handle('play', undefined)
+        if (this.opening) this.handle('pause', undefined)
+        else if (this.audio.paused) this.handle('play', undefined)
         else this.audio.pause()
         break
       case 'next':
@@ -280,8 +325,9 @@ export class AudioEngine {
         break
       }
       case 'setQueue': {
-        const { tracks, index = 0, autoplay = true } = payload as PlayerCommands['setQueue']
+        const { tracks, index = 0, autoplay = true, radioSeed } = payload as PlayerCommands['setQueue']
         this.replaceQueue(tracks, index)
+        this.radioSeed = radioSeed
         this.emitQueue()
         if (this.queue.length) this.load(this.index, autoplay)
         else this.stop()
@@ -339,6 +385,7 @@ export class AudioEngine {
       }
       case 'setRepeat':
         this.repeat = (payload as PlayerCommands['setRepeat']).repeat
+        this.prepareNext()
         this.emit('modeChanged', { repeat: this.repeat, shuffle: this.shuffle })
         this.maybeAutoplay()
         break
@@ -373,14 +420,13 @@ export class AudioEngine {
     if (this.ctx) return
     try {
       this.ctx = new AudioContext()
-      const source = this.ctx.createMediaElementSource(this.audio)
       this.gain = this.ctx.createGain()
       this.analyser = this.ctx.createAnalyser()
       this.analyser.fftSize = 256
       this.analyser.smoothingTimeConstant = 0.75
       this.analyserData = new Uint8Array(this.analyser.frequencyBinCount)
       // Gain sits before the analyser so the visualiser shows what is actually heard.
-      source.connect(this.gain)
+      this.connectSource()
       this.gain.connect(this.analyser)
       this.analyser.connect(this.ctx.destination)
       this.applyGain()
@@ -390,6 +436,38 @@ export class AudioEngine {
       this.gain = null
       this.analyser = null
     }
+  }
+
+  private connectSource(): void {
+    if (!this.ctx || !this.gain) return
+    this.source?.disconnect()
+    this.source = this.ctx.createMediaElementSource(this.audio)
+    this.source.connect(this.gain)
+  }
+
+  private onMetadata(): void {
+    if (this.pendingSeek > 0) {
+      this.audio.currentTime = Math.min(this.pendingSeek, Math.max(0, this.audio.duration - 0.25))
+      this.pendingSeek = 0
+    }
+    this.emitPosition()
+  }
+
+  private useStream(stream: HTMLAudioElement): void {
+    this.listeners.abort()
+    stream.volume = this.audio.volume
+    stream.muted = this.audio.muted
+    this.audio.removeAttribute('src')
+    this.audio.load()
+    this.releaseLocal()
+    this.audio = stream
+    this.listeners = new AbortController()
+    this.bindAudio()
+    this.connectSource()
+    this.opening = false
+    if (stream.error) return void this.onAudioError()
+    if (stream.readyState >= stream.HAVE_METADATA) this.onMetadata()
+    void this.safePlay()
   }
 
   /** Point the gain node at the current track's ReplayGain. No graph means no normalisation. */
@@ -432,6 +510,8 @@ export class AudioEngine {
 
   /** Offline with nothing left to play from disk: rest on the song asked for, unloaded, and say why. */
   private nothingOnDevice(index: number): void {
+    this.opening = false
+    this.setBuffering(false)
     this.audio.pause()
     this.releaseLocal()
     this.audio.removeAttribute('src')
@@ -448,16 +528,31 @@ export class AudioEngine {
     this.ensureGraph()
     this.index = index
     this.scrobbleSubmitted = false
+    this.started = false
+    this.opening = true
+    this.stopPositionTimer()
+    this.audio.pause()
+    this.setBuffering(autoplay)
     this.pendingSeek = seek
     this.applyGain()
     const url = this.client.streamUrl(track.id)
     const token = (this.localToken += 1)
     this.emit('trackChanged', { track, index })
     this.emit('positionUpdate', { position: seek, duration: track.duration })
+    if (this.prepared?.id !== track.id) this.cancelPrepared()
+    if (!autoplay && track.isExternal) {
+      this.opening = false
+      this.emit('playStateChanged', { playing: false })
+      this.releaseLocal()
+      this.audio.removeAttribute('src')
+      this.audio.load()
+      return
+    }
     if (autoplay) void this.client.scrobble(track.id, false).catch(() => undefined)
 
     const start = (src: string, local: string | null): void => {
       // The previous copy is let go only once the element has moved off it.
+      this.opening = false
       const previous = this.localUrl
       this.localUrl = local
       this.audio.src = src
@@ -467,11 +562,15 @@ export class AudioEngine {
     }
     const stream = (): void => {
       start(url, null)
-      this.cacheAhead(track, url)
+      if (!track.isExternal) this.cacheAhead(track, url)
     }
-    if (!this.findLocal) return stream()
+    const prepared = this.prepared
+    this.prepared = undefined
+    if (prepared?.stream) return this.useStream(prepared.stream)
+    const bytes = prepared?.bytes ?? this.findLocal?.(track.id)
+    if (!bytes) return stream()
     // A copy on disk plays straight away, server or no server; only a miss goes to the network.
-    void this.findLocal(track.id)
+    void bytes
       .catch(() => null)
       .then((bytes) => {
         if (token !== this.localToken) return
@@ -481,12 +580,54 @@ export class AudioEngine {
       })
   }
 
+  private setBuffering(buffering: boolean): void {
+    if (this.buffering === buffering) return
+    this.buffering = buffering
+    this.emit('bufferingChanged', { buffering })
+  }
+
+  private cancelPrepared(): void {
+    const stream = this.prepared?.stream
+    if (stream) {
+      stream.removeAttribute('src')
+      stream.load()
+    }
+    this.prepared = undefined
+  }
+
+  private prepareNext(): void {
+    if (!this.online || !this.client || this.repeat === 'one') return this.cancelPrepared()
+    if (!this.started || this.audio.paused) return
+    const i = nextPlayable(this.queue.length, this.index + 1, 1, this.repeat === 'all',
+      (i) => i !== this.index && !isBlocked(this.blocked, this.queue[i]))
+    if (i === undefined) return this.cancelPrepared()
+    const { id, isExternal } = this.queue[i]
+    if (this.prepared?.id === id) return
+    this.cancelPrepared()
+    const url = this.client.streamUrl(id)
+    const bytes = isExternal ? this.findLocal?.(id) : this.fetchCached?.(id, url)
+    const prepared = { id, bytes: bytes?.catch(() => null) ?? Promise.resolve(null) }
+    this.prepared = prepared
+    if (!isExternal) return
+    // Promote the buffering element itself on Next, even before the first byte arrives.
+    void prepared.bytes.then((local) => {
+      if (local?.length || this.prepared !== prepared) return
+      const stream = new Audio()
+      stream.crossOrigin = 'anonymous'
+      stream.preload = 'auto'
+      this.prepared.stream = stream
+      stream.src = url
+      stream.load()
+    })
+  }
+
   private async safePlay(): Promise<void> {
     try {
       await this.ctx?.resume()
       await this.audio.play()
     } catch (err) {
       if ((err as DOMException).name !== 'AbortError') {
+        this.setBuffering(false)
         this.emit('error', { message: `Could not start playback: ${(err as Error).message}` })
       }
     }
@@ -532,6 +673,11 @@ export class AudioEngine {
   }
 
   private stop(): void {
+    this.started = false
+    this.opening = false
+    this.setBuffering(false)
+    this.cancelPrepared()
+    this.radioSeed = undefined
     this.audio.pause()
     this.localToken += 1
     this.releaseLocal()
@@ -555,7 +701,7 @@ export class AudioEngine {
       if (this.repeat === 'all' || userInitiated) nextIndex = 0
       else return this.ranOut()
     }
-    const shouldPlay = userInitiated ? !this.audio.paused || this.audio.ended || this.audio.currentTime === 0 : true
+    const shouldPlay = userInitiated ? this.opening || !this.audio.paused || this.audio.ended || this.audio.currentTime === 0 : true
     this.load(nextIndex, shouldPlay)
   }
 
@@ -574,7 +720,12 @@ export class AudioEngine {
 
   private onEnded(): void {
     this.submitScrobble()
+    if (this.radioSeed && this.current) {
+      this.radioSeed = this.current
+      if (this.repeat === 'off') this.extendRadio()
+    }
     if (this.repeat === 'one') {
+      this.scrobbleSubmitted = false
       this.audio.currentTime = 0
       void this.safePlay()
       return
@@ -585,10 +736,7 @@ export class AudioEngine {
   private maybeScrobble(): void {
     if (this.scrobbleSubmitted) return
     const dur = this.audio.duration
-    if (!Number.isFinite(dur) || dur <= 0) return
-    const t = this.audio.currentTime
-    // Last.fm rule: half the track or 4 minutes, whichever comes first (tracks > 30s only).
-    if (dur > 30 && (t >= dur / 2 || t >= 240)) this.submitScrobble()
+    if (countsAsPlay(!!this.current?.isExternal, dur, this.audio.currentTime, this.audio.played)) this.submitScrobble()
   }
 
   private submitScrobble(): void {
@@ -616,6 +764,9 @@ export class AudioEngine {
   /** Swap the whole queue out. An answer still out for the old queue is dropped when it lands. */
   private replaceQueue(tracks: Track[], index: number): void {
     this.ask = null
+    this.radioSeed = undefined
+    this.started = false
+    this.cancelPrepared()
     this.unshuffled = null
     this.queue = [...tracks]
     if (this.shuffle && this.queue.length > 1) {
@@ -640,13 +791,31 @@ export class AudioEngine {
    */
   private maybeAutoplay(): void {
     const cur = this.current
-    if (!this.autoplay || this.repeat !== 'off' || this.audio.paused || !cur) return
+    if (this.repeat !== 'off' || this.audio.paused || !cur) return
+    if (this.radioSeed) return this.extendRadio()
+    if (!this.autoplay) return
     if (this.ask && (!this.ask.answered || this.ask.after === cur)) return
     const ahead = nextPlayable(this.queue.length, this.index + 1, 1, false, (i) => !isBlocked(this.blocked, this.queue[i]))
     if (ahead !== undefined) return
     // The songs heard last, the playing one first.
     const seeds = this.queue.slice(Math.max(0, this.index + 1 - AUTOPLAY_SEEDS), this.index + 1).reverse()
     this.askFor(seeds, AUTOPLAY_COUNT, true)
+  }
+
+  private extendRadio(): void {
+    const seed = this.radioSeed
+    if (!seed || !this.client || !this.online || this.ask?.answered === false || this.ask?.after === seed) return
+    let left = 0
+    for (let i = this.index + 1; i < this.queue.length; i++) {
+      if (!isBlocked(this.blocked, this.queue[i]) && ++left > 5) return
+    }
+    const ask = { after: seed, answered: false }
+    this.ask = ask
+    void this.client.outsideRadio(seed.id).catch(() => []).then((tracks) => {
+      if (this.ask !== ask) return
+      ask.answered = true
+      this.land(tracks.filter((t) => songStatus(t, this.saves) && !isBlocked(this.blocked, t)), true)
+    })
   }
 
   /**
@@ -681,7 +850,11 @@ export class AudioEngine {
   /** Append what an ask brought back, and carry on into it when the queue ran out while it was out. */
   private land(tracks: Track[], autoplayed: boolean): void {
     const queued = new Set(this.queue.map((t) => t.id))
-    const fresh = tracks.filter((t) => !queued.has(t.id))
+    const fresh = tracks.filter((t) => {
+      if (queued.has(t.id)) return false
+      queued.add(t.id)
+      return true
+    })
     const ranOut = this.audio.ended
     if (!fresh.length) {
       if (ranOut) this.rewind()
@@ -697,10 +870,12 @@ export class AudioEngine {
   }
 
   private emitQueue(): void {
+    this.prepareNext()
     this.emit('queueChanged', { queue: this.queue, index: this.index, autoplayFrom: this.autoplayFrom(this.queue) })
   }
 
   private emitPosition(): void {
+    if (this.opening || (this.current?.isExternal && !this.audio.src)) return
     const duration = Number.isFinite(this.audio.duration) && this.audio.duration > 0
       ? this.audio.duration
       : this.current?.duration ?? 0

@@ -4,6 +4,7 @@ import { nav } from '../nav'
 
 /** The artists credited on a song: the server's full list where it sends one, else the lead. */
 export function creditsOf(t: Track): Credit[] {
+  if (t.isExternal) return []
   return t.artists?.length ? t.artists : t.artistId ? [{ id: t.artistId, name: t.artist }] : []
 }
 

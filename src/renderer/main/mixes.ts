@@ -314,7 +314,7 @@ export const MIXES: Record<MixKind, MixDef> = {
     build: (client, name, day) => artistMix(client, name, day)
   },
   discover: {
-    title: () => 'Discover',
+    title: () => 'Unplayed',
     label: 'Discovery mix',
     about: "Songs you've never played, in the genres you play most",
     color: '#7c4dff',

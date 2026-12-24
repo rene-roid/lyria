@@ -5,6 +5,8 @@ import { Sidebar } from './Sidebar'
 import { NowPlayingBar } from './NowPlayingBar'
 import { QueuePanel } from './views/QueuePanel'
 import { LyricsView } from './views/LyricsView'
+import { Discover } from './views/Discover'
+import { Notice, notify } from './components/Notice'
 import { Home } from './views/Home'
 import { Albums } from './views/Albums'
 import { Soundtracks } from './views/Soundtracks'
@@ -26,6 +28,8 @@ import { Aurora } from './Aurora'
 function Content() {
   const view = useNav((s) => s.view)
   switch (view.name) {
+    case 'discover':
+      return <Discover seed={view.seed} />
     case 'home':
       return <Home />
     case 'albums':
@@ -118,6 +122,7 @@ const focusSearch = (): void => {
 }
 
 export function Shell() {
+  useEffect(() => window.lyria.player.on('error', ({ message }) => notify(message, true)), [])
   const showQueue = useNav((s) => s.showQueue)
   const showLyrics = useNav((s) => s.showLyrics)
   const { background, aurora } = useSettings()
@@ -174,6 +179,7 @@ export function Shell() {
         {showQueue && <QueuePanel />}
       </div>
       <NowPlayingBar />
+      <Notice />
       <NewPlaylistDialog />
     </div>
   )

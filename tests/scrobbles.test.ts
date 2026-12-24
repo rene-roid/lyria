@@ -12,11 +12,15 @@ mock.module('../src/main/credentials', () => ({ loadSession: () => session, save
 const { flush, submit } = await import('../src/main/scrobbles')
 
 let online = false
+let rejectOutside = false
 const sent: URL[] = []
 globalThis.fetch = (async (url: string) => {
   if (!online) throw new TypeError('fetch failed')
   const u = new URL(url)
   sent.push(u)
+  if (u.searchParams.get('id') === 'outside' && rejectOutside) {
+    return Response.json({ 'subsonic-response': { status: 'failed', error: { code: 0, message: 'try later' } } })
+  }
   const missing = u.searchParams.get('id') === 'gone'
   return new Response(
     JSON.stringify({
@@ -49,4 +53,21 @@ test('a song the server no longer has is dropped instead of retried forever', as
   await flush()
   expect(pending()).toEqual([])
   expect(existsSync(join(userData, 'pending-scrobbles.json'))).toBe(true)
+})
+
+test('a rejected external play stays pending without blocking later reports', async () => {
+  online = false
+  submit('outside', 4000, true)
+  submit('next', 5000)
+  await flush()
+  sent.length = 0
+  online = true
+  rejectOutside = true
+  await flush()
+  expect(sent.map((u) => u.searchParams.get('id'))).toEqual(['outside', 'next'])
+  expect(pending().map((p) => p.id)).toEqual(['outside'])
+  rejectOutside = false
+  await flush()
+  expect(pending()).toEqual([])
+  expect(sent.at(-1)?.searchParams.get('time')).toBe('4000')
 })

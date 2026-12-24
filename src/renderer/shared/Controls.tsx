@@ -1,8 +1,9 @@
-import { Heart, Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
+import { Heart, LoaderCircle, Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Track } from '@shared/types'
 import { formatTime } from '@shared/format'
 import { player, usePlayerState } from './playerStore'
+import { heartLabel, useSongStatus, type Status } from './SongStatus'
 import { useClient } from './sessionStore'
 
 /**
@@ -11,19 +12,25 @@ import { useClient } from './sessionStore'
  */
 export function useStar(track: Track | null): Star {
   const client = useClient()
+  const status = useSongStatus(track)
+  const acquisition = usePlayerState((s) => track?.isExternal ? s.saves[track.id] : undefined)
+  const saved = acquisition?.status === 'done'
   const [starred, setStarred] = useState(false)
 
-  useEffect(() => setStarred(Boolean(track?.starred)), [track?.id, track?.starred])
+  useEffect(() => setStarred(track?.starred ?? saved), [track?.id, track?.starred, saved])
 
   return {
-    starred,
-    disabled: !track || !client,
+    status,
+    starred: status ? status === 'saving' : starred,
+    disabled: !track || !client || status === 'saving',
     toggle: async () => {
       if (!track || !client) return
+      if (status) return player.saveExternal(track.id, acquisition?.keepKey)
+      const id = acquisition?.libraryId ?? track.id
       const next = !starred
       setStarred(next)
       try {
-        await (next ? client.star(track.id) : client.unstar(track.id))
+        await (next ? client.star(id) : client.unstar(id))
         player.setStarred(track.id, next)
       } catch {
         setStarred(!next)
@@ -33,6 +40,7 @@ export function useStar(track: Track | null): Star {
 }
 
 interface Star {
+  status: Status
   starred: boolean
   toggle: () => Promise<void>
   disabled: boolean
@@ -44,7 +52,7 @@ export function LikeButton({ star, size = 16, className = 'h-8 w-8' }: { star: S
     <button
       className={`icon-btn shrink-0 rounded-full ${className} ${starred ? 'text-accent hover:text-accent' : ''}`}
       disabled={disabled}
-      title={starred ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+      title={heartLabel(star.status, starred)}
       onClick={() => void toggle()}
     >
       <Heart size={size} fill={starred ? 'currentColor' : 'none'} />
@@ -67,6 +75,7 @@ export function TransportControls({
   shuffle?: boolean
   like?: boolean
 }) {
+  const buffering = usePlayerState((s) => s.buffering)
   const playing = usePlayerState((s) => s.playing)
   const track = usePlayerState((s) => s.track)
   const shuffled = usePlayerState((s) => s.shuffle)
@@ -91,9 +100,9 @@ export function TransportControls({
         className={`icon-btn ${compact ? 'h-7 w-7' : 'mx-2 h-8 w-8'} rounded-full bg-white text-black hover:scale-105 hover:bg-white hover:text-black`}
         onClick={player.toggle}
         disabled={!hasTrack}
-        title={playing ? 'Pause' : 'Play'}
+        title={buffering ? 'Loading…' : playing ? 'Pause' : 'Play'}
       >
-        {playing ? <Pause size={size} fill="currentColor" /> : <Play size={size} fill="currentColor" className="ml-0.5" />}
+        {buffering ? <LoaderCircle className="animate-spin" size={size} /> : playing ? <Pause size={size} fill="currentColor" /> : <Play size={size} fill="currentColor" className="ml-0.5" />}
       </button>
       <button className={`icon-btn rounded-full ${btn}`} onClick={player.next} disabled={!hasTrack} title="Next">
         <SkipForward size={size - 2} fill="currentColor" />

@@ -1,4 +1,5 @@
 import { Eye, EyeOff, Heart, Shuffle } from 'lucide-react'
+import { isWeekly } from '@shared/discovery'
 import { parseMix } from '@shared/navimix'
 import { useMemo, useState } from 'react'
 import { filterTracks, formatDuration } from '@shared/format'
@@ -8,7 +9,7 @@ import { Cover, useCoverColor } from '@renderer/shared/Cover'
 import { TrackList } from '../components/TrackList'
 import { ActionIcon, Empty, ErrorBox, Loading, PageTitle } from '../components/ui'
 import { playFrom } from '../recents'
-import { playlistRecent, toggleHiddenPlaylist, toggleSavedPlaylist, useHiddenPlaylists, useSavedPlaylists } from '../playlists'
+import { usePlaylistsRevision, playlistRecent, toggleHiddenPlaylist, toggleSavedPlaylist, useHiddenPlaylists, useSavedPlaylists } from '../playlists'
 import { ServerMixCover } from '../components/MixCover'
 import { useAsync } from '../useAsync'
 import { DownloadButton } from '../components/DownloadButton'
@@ -21,7 +22,8 @@ export function PlaylistView({ id }: { id: string }) {
   const username = useSessionStore((s) => s.session?.username)
   const offline = useOffline()
   // Offline in the deps, so a download's kept copy shows when the server goes and the live one on its return.
-  const state = useAsync(`playlist:${id}`, () => (client ? loadPlaylist(client, id) : undefined), [client, id, offline])
+  const revision = usePlaylistsRevision()
+  const state = useAsync(`playlist:${id}`, () => (client ? loadPlaylist(client, id) : undefined), [client, id, offline, revision])
   const coverColor = useCoverColor(state.data?.coverArt ?? state.data?.entry[0]?.coverArt)
   const saved = useSavedPlaylists().includes(id)
   const hidden = useHiddenPlaylists().includes(id)
@@ -39,12 +41,13 @@ export function PlaylistView({ id }: { id: string }) {
   const origin = playlistRecent(pl)
   // A NaviBeat or Explo mix keeps the title, colour, artwork and blurb the web UI gives it.
   const mix = parseMix(pl.name, pl.comment)
+  const weekly = isWeekly(pl)
   const mine = !pl.owner || pl.owner === username
 
   return (
     <div>
       <PageTitle
-        eyebrow={mix ? 'Made For You' : 'Playlist'}
+        eyebrow={weekly ? 'Discover' : mix ? 'Made For You' : 'Playlist'}
         title={mix?.title ?? pl.name}
         color={mix?.color ?? coverColor}
         cover={
@@ -58,8 +61,8 @@ export function PlaylistView({ id }: { id: string }) {
         }
         subtitle={
           <span>
-            {(mix?.description ?? pl.comment) && <span className="mb-2 block">{mix?.description ?? pl.comment}</span>}
-            {(mix?.by ?? pl.owner) && <span className="font-bold text-ink">{mix?.by ?? pl.owner} • </span>}
+            {!weekly && (mix?.description ?? pl.comment) && <span className="mb-2 block">{mix?.description ?? pl.comment}</span>}
+            {!weekly && (mix?.by ?? pl.owner) && <span className="font-bold text-ink">{mix?.by ?? pl.owner} • </span>}
             {songs.length} song{songs.length === 1 ? '' : 's'}, {formatDuration(total)}
           </span>
         }
@@ -107,7 +110,7 @@ export function PlaylistView({ id }: { id: string }) {
         removeLabel="Remove from this playlist"
         // A mix is rewritten by its plugin, so an edit to it would not last; offline, there is no one to
         // tell; and the server only takes edits to a playlist from its owner.
-        onRemove={mix || offline || !mine ? undefined : async (rows) => {
+        onRemove={weekly || mix || offline || !mine ? undefined : async (rows) => {
           if (!client) return
           // `rows` counts the filtered rows; the server wants each song's place in the whole playlist.
           await client.updatePlaylist(id, { songIndexToRemove: rows.map((i) => songs.indexOf(shown[i])) })

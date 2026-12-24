@@ -1,3 +1,4 @@
+import { chmodSync, existsSync } from 'node:fs'
 import Store from 'electron-store'
 import { defaultSettings, sanitizeResume, type Settings, type SettingsPatch } from '@shared/types'
 import { sanitizeAurora, sanitizeBackground } from '@shared/aurora'
@@ -11,8 +12,11 @@ interface Schema {
 
 export const store = new Store<Schema>({
   name: 'lyria',
+  configFileMode: 0o600,
   defaults: { settings: defaultSettings }
 })
+
+if (process.platform !== 'win32' && existsSync(store.path)) chmodSync(store.path, 0o600)
 
 /**
  * The live settings, held in memory.
