@@ -1,5 +1,5 @@
 import { Acquisitions } from '../src/renderer/host/acquisitions'
-import { expect, test } from 'bun:test'
+import { expect, setSystemTime, test } from 'bun:test'
 import { acquisitionStatus, countsAsPlay, isWeekly, songStatus, splitSongs } from '../src/shared/discovery'
 import { childToTrack, SubsonicClient } from '../src/shared/subsonic/client'
 
@@ -108,4 +108,31 @@ test('successful empty Octo replies can omit the result container', async () => 
   expect(await client.getSimilarSongs2('seed')).toEqual([])
   expect(await client.search3('missing')).toEqual({ artists: [], albums: [], songs: [] })
   expect(await client.getAcquisitions()).toEqual([])
+})
+
+test('an active acquisition stays saving past one minute and then resolves', async () => {
+  const { client } = server(true)
+  let state = ''
+  client.star = async () => {}
+  client.getAcquisitions = async () => state ? [{ id: 'song', state }] : []
+  const events: string[] = []
+  const monitor = new Acquisitions(client, ({ saves }) => {
+    if (saves.song) events.push(saves.song.status)
+  })
+  try {
+    await monitor.start()
+    await monitor.save('song')
+    await monitor.refresh()
+    state = 'downloading'
+    await monitor.refresh()
+    setSystemTime(new Date(Date.now() + 65_000))
+    await monitor.refresh()
+    expect(events).toEqual(['saving'])
+    state = 'done'
+    await monitor.refresh()
+    expect(events).toEqual(['saving', 'done'])
+  } finally {
+    monitor.stop()
+    setSystemTime()
+  }
 })

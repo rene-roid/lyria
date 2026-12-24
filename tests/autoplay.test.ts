@@ -14,7 +14,11 @@ class FakeAudio extends EventTarget {
   duration = 100
   error = null
   src = ''
+  loads = 0
+  readyState = 0
+  HAVE_METADATA = 1
   load(): void {
+    this.loads++
     this.paused = true
     this.ended = false
   }
@@ -40,7 +44,7 @@ class FakeAudio extends EventTarget {
   }
 }
 
-const node = () => ({ connect: () => undefined })
+const node = () => ({ connect: () => undefined, disconnect: () => undefined })
 class FakeContext {
   currentTime = 0
   destination = {}
@@ -404,32 +408,55 @@ describe('outside radio', () => {
   })
 })
 
-test('a warmed external stream is reused once and replaced when the queue changes', async () => {
-  const { send } = start()
-  const original = globalThis.fetch
-  const requests: string[] = []
-  globalThis.fetch = (async (url: string) => {
-    requests.push(url)
-    return new Response(new Uint8Array([0]))
-  }) as unknown as typeof fetch
-  try {
-    send('setQueue', { tracks: ['one', 'two', 'three'].map(outside) })
+for (const ready of [false, true]) {
+  test(`Next plays the same ${ready ? 'ready' : 'still loading'} outside stream without reloading it`, async () => {
+    const { send } = start()
+    const first = audio
+    send('setQueue', { tracks: ['one', 'two'].map(outside) })
     await settle()
-    expect(requests).toEqual([])
-    audio.dispatchEvent(new Event('playing'))
+    expect(audio).toBe(first)
+    first.dispatchEvent(new Event('playing'))
     await settle()
-    expect(requests).toEqual(['stream:two'])
+    const warm = audio
+    expect(warm.src).toBe('stream:two')
+    expect(warm.paused).toBe(true)
+    if (ready) warm.readyState = 4
+    send('setVolume', { volume: 0.3 })
+    send('setMuted', { muted: true })
     send('next', undefined)
     await settle()
-    expect(audio.src.startsWith('blob:')).toBe(true)
-    audio.dispatchEvent(new Event('playing'))
-    await settle()
-    expect(requests).toEqual(['stream:two', 'stream:three'])
-    send('setQueue', { tracks: [song('replacement'), song('other')] })
-    expect(audio.src).toBe('stream:replacement')
-  } finally {
-    globalThis.fetch = original
-  }
+    expect(warm.paused).toBe(false)
+    expect(warm.loads).toBe(1)
+    expect(warm.volume).toBe(0.3)
+    expect(warm.muted).toBe(true)
+    expect(first.src).toBe('')
+    const reports: string[] = []
+    engine.reportPlay = (track) => reports.push(track.id)
+    first.finish()
+    expect(reports).toEqual([])
+    warm.finish()
+    expect(reports).toEqual(['two'])
+  })
+}
+
+test('replacing the queue releases an unused stream and cancels pending disk checks', async () => {
+  const { send } = start()
+  const first = audio
+  send('setQueue', { tracks: ['one', 'two'].map(outside) })
+  await settle()
+  first.dispatchEvent(new Event('playing'))
+  await settle()
+  const discarded = audio
+  expect(discarded.src).toBe('stream:two')
+  send('setQueue', { tracks: ['three', 'four'].map(outside) })
+  await settle()
+  expect(discarded.src).toBe('')
+  expect(first.src).toBe('stream:three')
+  engine.findLocal = async () => null
+  first.dispatchEvent(new Event('playing'))
+  send('stop', undefined)
+  await settle()
+  expect(audio).toBe(discarded)
 })
 
 test('interrupted outside audio stays on the same song and does not submit a play', async () => {
